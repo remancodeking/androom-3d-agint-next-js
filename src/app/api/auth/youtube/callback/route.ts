@@ -3,12 +3,14 @@ import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import {
   exchangeYouTubeCode,
   fetchMyYouTubeChannel,
+  getPublicOrigin,
   getYouTubeOAuthConfig,
   YOUTUBE_OAUTH_STATE_COOKIE,
 } from "@/lib/youtube";
 import { PlatformAccount } from "@/models";
 
 export async function GET(request: NextRequest) {
+  const origin = getPublicOrigin(request);
   const url = request.nextUrl;
   const oauthError = url.searchParams.get("error");
   const code = url.searchParams.get("code");
@@ -16,7 +18,7 @@ export async function GET(request: NextRequest) {
   const storedState = request.cookies.get(YOUTUBE_OAUTH_STATE_COOKIE)?.value;
 
   const redirectWith = (params: Record<string, string>) => {
-    const dest = new URL("/dashboard/youtube", request.url);
+    const dest = new URL("/dashboard/youtube", origin);
     for (const [k, v] of Object.entries(params)) {
       dest.searchParams.set(k, v);
     }
@@ -38,10 +40,8 @@ export async function GET(request: NextRequest) {
     return redirectWith({ error: "Invalid or expired OAuth state. Please try connecting again." });
   }
 
-  const origin = request.nextUrl.origin;
-
   if (!getYouTubeOAuthConfig(origin).configured) {
-    return redirectWith({ error: "YouTube OAuth credentials missing in .env.local." });
+    return redirectWith({ error: "YouTube OAuth credentials missing in environment variables." });
   }
 
   try {
