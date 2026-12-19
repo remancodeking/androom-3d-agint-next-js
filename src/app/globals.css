@@ -2,8 +2,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
-  --font-sans: var(--font-plus-jakarta), ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-urdu: var(--font-noto-arabic), var(--font-plus-jakarta), sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-urdu: "Noto Sans Arabic", "Plus Jakarta Sans", sans-serif;
 }
 
 @layer base {
