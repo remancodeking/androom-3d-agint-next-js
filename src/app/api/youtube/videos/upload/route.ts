@@ -1,0 +1,327 @@
+import { NextResponse, type NextRequest } from "next/server";
+import { syncCloudinaryPlatformMetadata } from "@/lib/cloudinary";
+import {
+  buildCloudinaryShortUrl,
+  ensureShortsHashtag,
+  ensureShortsTag,
+} from "@/lib/utils";
+import {
+  parseYouTubeApiError,
+  requireYouTubeContext,
+  uploadYouTubeThumbnail,
+  YT_UPLOAD_BASE,
+} from "@/lib/youtube-server";
+import { VideoAsset, type IVideoAsset } from "@/models";
+
+export const runtime = "nodejs";
+export const maxDuration = 300;
+
+const ALLOWED_VIDEO_TYPES = new Set([
+  "video/mp4",
+  "video/quicktime",
+  "video/webm",
+  "video/x-matroska",
+  "video/mpeg",
+  "video/x-msvideo",
+  "application/octet-stream",
+]);
+
+export async function POST(request: NextRequest) {
+  const ctx = await requireYouTubeContext(request);
+  if (!ctx.ok) return ctx.response;
+
+  try {
+    const formData = await request.formData();
+
+    const file = formData.get("file");
+    const mediaAssetId = String(formData.get("mediaAssetId") || "").trim();
+    const isShort = String(formData.get("isShort") || "false").toLowerCase() === "true";
+    const shortTransform =
+      String(formData.get("shortTransform") || "fill").toLowerCase() === "pad" ? "pad" : "fill";
+    let videoUrl = String(formData.get("videoUrl") || "").trim();
+    let title = String(formData.get("title") || "").trim();
+    let description = String(formData.get("description") || "").trim();
+    let rawTags = String(formData.get("tags") || "");
+    const categoryId = String(formData.get("categoryId") || "28").trim() || "28";
+    const requestedPrivacy = String(formData.get("privacyStatus") || "private").trim().toLowerCase();
+    const rawPublishAt = String(formData.get("publishAt") || "").trim();
+    const madeForKids =
+      String(formData.get("selfDeclaredMadeForKids") || "false").toLowerCase() === "true";
+    const thumbnail = formData.get("thumbnail");
+
+    // If mediaAssetId is provided (Media Library import), load VideoAsset from MongoDB
+    let mediaAsset: IVideoAsset | null = null;
+    if (mediaAssetId) {
+      mediaAsset = await VideoAsset.findById(mediaAssetId);
+      if (!mediaAsset) {
+        return NextResponse.json(
+          { error: "Selected Media Library video was not found." },
+          { status: 404 },
+        );
+      }
+      if (!videoUrl && mediaAsset.cloudinaryUrl) videoUrl = mediaAsset.cloudinaryUrl;
+      if (!title) title = mediaAsset.title;
+      if (!description && mediaAsset.description) description = mediaAsset.description;
+      if (!rawTags && mediaAsset.tags?.length) rawTags = mediaAsset.tags.join(", ");
+    }
+
+    // Apply YouTube Shorts rules automatically when isShort is enabled
+    if (isShort) {
+      if (mediaAsset && mediaAsset.durationSec > 180) {
+        return NextResponse.json(
+          {
+            error: `Video duration (${mediaAsset.durationSec}s) exceeds the 3-minute (180s) YouTube Shorts limit. Upload it as a standard YouTube video instead.`,
+          },
+          { status: 400 },
+        );
+      }
+      if (mediaAsset && mediaAsset.aspectRatio === "16:9" && videoUrl) {
+        videoUrl = buildCloudinaryShortUrl(videoUrl, shortTransform);
+      }
+      description = ensureShortsHashtag(description);
+    }
+
+    if (!title) {
+      return NextResponse.json({ error: "Video title is required." }, { status: 400 });
+    }
+    if (title.length > 100) {
+      return NextResponse.json(
+        { error: "YouTube video titles must be 100 characters or fewer." },
+        { status: 400 },
+      );
+    }
+
+    let videoBytes: ArrayBuffer;
+    let videoMimeType = "video/mp4";
+
+    if (file instanceof File && file.size > 0) {
+      if (file.type && !ALLOWED_VIDEO_TYPES.has(file.type)) {
+        return NextResponse.json(
+          { error: `Unsupported video file type (${file.type}). Please upload MP4, MOV, or WebM.` },
+          { status: 400 },
+        );
+      }
+      videoMimeType = file.type || "video/mp4";
+      videoBytes = await file.arrayBuffer();
+    } else if (videoUrl) {
+      if (!/^https?:\/\//i.test(videoUrl)) {
+        return NextResponse.json(
+          { error: "Video URL must start with http:// or https://." },
+          { status: 400 },
+        );
+      }
+      const remoteRes = await fetch(videoUrl);
+      if (!remoteRes.ok) {
+        return NextResponse.json(
+          { error: `Could not fetch video from URL (HTTP ${remoteRes.status}).` },
+          { status: 400 },
+        );
+      }
+      videoMimeType = remoteRes.headers.get("content-type")?.split(";")[0] || "video/mp4";
+      videoBytes = await remoteRes.arrayBuffer();
+    } else {
+      return NextResponse.json(
+        { error: "Please attach an MP4 video file or provide a valid video URL." },
+        { status: 400 },
+      );
+    }
+
+    if (videoBytes.byteLength === 0) {
+      return NextResponse.json({ error: "Uploaded video file is empty." }, { status: 400 });
+    }
+
+    const parsedTags = rawTags
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .slice(0, 30);
+    const tags = isShort ? ensureShortsTag(parsedTags) : parsedTags;
+
+    let privacyStatus: "public" | "unlisted" | "private" =
+      requestedPrivacy === "public" || requestedPrivacy === "unlisted"
+        ? requestedPrivacy
+        : "private";
+
+    let publishAtIso: string | undefined;
+    if (rawPublishAt) {
+      const parsedDate = new Date(rawPublishAt);
+      if (Number.isNaN(parsedDate.getTime())) {
+        return NextResponse.json({ error: "Invalid schedule date/time format." }, { status: 400 });
+      }
+      if (parsedDate.getTime() <= Date.now() + 60_000) {
+        return NextResponse.json(
+          { error: "Scheduled publish time must be in the future." },
+          { status: 400 },
+        );
+      }
+      publishAtIso = parsedDate.toISOString();
+      // YouTube Data API v3 requires privacyStatus='private' whenever publishAt is set
+      privacyStatus = "private";
+    }
+
+    const metadata = {
+      snippet: {
+        title,
+        description,
+        categoryId,
+        ...(tags.length > 0 ? { tags } : {}),
+      },
+      status: {
+        privacyStatus,
+        selfDeclaredMadeForKids: madeForKids,
+        ...(publishAtIso ? { publishAt: publishAtIso } : {}),
+      },
+    };
+
+    // Step 1: Initialize Resumable Upload Session
+    const initRes = await fetch(
+      `${YT_UPLOAD_BASE}/videos?uploadType=resumable&part=snippet,status`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${ctx.accessToken}`,
+          "Content-Type": "application/json; charset=UTF-8",
+          "X-Upload-Content-Length": String(videoBytes.byteLength),
+          "X-Upload-Content-Type": videoMimeType,
+        },
+        body: JSON.stringify(metadata),
+      },
+    );
+
+    if (!initRes.ok) {
+      const errMsg = await parseYouTubeApiError(initRes, "Failed to initiate YouTube upload");
+      if (mediaAsset) {
+        mediaAsset.platformStatus.youtube.status = "failed";
+        mediaAsset.platformStatus.youtube.lastUpdatedAt = new Date();
+        await mediaAsset.save();
+        if (mediaAsset.cloudinaryPublicId) {
+          await syncCloudinaryPlatformMetadata({
+            publicId: mediaAsset.cloudinaryPublicId,
+            platform: "youtube",
+            status: "failed",
+          });
+        }
+      }
+      return NextResponse.json({ error: errMsg }, { status: initRes.status >= 400 ? initRes.status : 500 });
+    }
+
+    const uploadLocation = initRes.headers.get("location");
+    if (!uploadLocation) {
+      return NextResponse.json(
+        { error: "YouTube did not return a resumable upload URL." },
+        { status: 502 },
+      );
+    }
+
+    // Step 2: Upload Video Bytes
+    const putRes = await fetch(uploadLocation, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${ctx.accessToken}`,
+        "Content-Type": videoMimeType,
+        "Content-Length": String(videoBytes.byteLength),
+      },
+      body: videoBytes,
+    });
+
+    if (!putRes.ok) {
+      const errMsg = await parseYouTubeApiError(putRes, "Failed while transferring video bytes to YouTube");
+      return NextResponse.json({ error: errMsg }, { status: putRes.status >= 400 ? putRes.status : 500 });
+    }
+
+    const uploaded = (await putRes.json()) as {
+      id: string;
+      snippet?: { title?: string };
+      status?: { privacyStatus?: string };
+    };
+
+    // Step 3: Optional Custom Thumbnail via thumbnails.set
+    // Skipped automatically for YouTube Shorts (YouTube auto-selects a frame for Shorts)
+    let thumbnailWarning: string | null = null;
+    if (!isShort) {
+      if (thumbnail instanceof File && thumbnail.size > 0) {
+        if (thumbnail.size > 2 * 1024 * 1024) {
+          thumbnailWarning = "Video uploaded, but thumbnail was skipped (must be ≤ 2 MB).";
+        } else {
+          const thumbBytes = await thumbnail.arrayBuffer();
+          const thumbRes = await uploadYouTubeThumbnail(
+            ctx.accessToken,
+            uploaded.id,
+            thumbBytes,
+            thumbnail.type || "image/jpeg",
+          );
+          if (!thumbRes.ok) {
+            thumbnailWarning = `Video uploaded, but custom thumbnail failed: ${thumbRes.error}`;
+          }
+        }
+      } else if (mediaAsset?.thumbnailUrl) {
+        try {
+          const thumbFetch = await fetch(mediaAsset.thumbnailUrl);
+          if (thumbFetch.ok) {
+            const thumbBytes = await thumbFetch.arrayBuffer();
+            if (thumbBytes.byteLength > 0 && thumbBytes.byteLength <= 2 * 1024 * 1024) {
+              const mime = thumbFetch.headers.get("content-type")?.split(";")[0] || "image/jpeg";
+              const thumbRes = await uploadYouTubeThumbnail(ctx.accessToken, uploaded.id, thumbBytes, mime);
+              if (!thumbRes.ok) {
+                thumbnailWarning = `Video uploaded, but attached thumbnail could not be applied: ${thumbRes.error}`;
+              }
+            }
+          }
+        } catch {
+          thumbnailWarning = "Video uploaded, but attached thumbnail could not be downloaded.";
+        }
+      }
+    }
+
+    const ytUrl = isShort
+      ? `https://www.youtube.com/shorts/${uploaded.id}`
+      : `https://www.youtube.com/watch?v=${uploaded.id}`;
+    const ytSyncStatus = publishAtIso ? "scheduled" : "uploaded";
+
+    // Step 4: Sync status back to MongoDB VideoAsset + Cloudinary context/tags
+    if (mediaAsset) {
+      mediaAsset.platformStatus.youtube = {
+        status: ytSyncStatus,
+        videoId: uploaded.id,
+        url: ytUrl,
+        ...(publishAtIso ? { scheduledFor: new Date(publishAtIso) } : {}),
+        lastUpdatedAt: new Date(),
+      };
+      mediaAsset.status = publishAtIso ? "scheduled" : "published";
+      await mediaAsset.save();
+
+      if (mediaAsset.cloudinaryPublicId) {
+        await syncCloudinaryPlatformMetadata({
+          publicId: mediaAsset.cloudinaryPublicId,
+          platform: "youtube",
+          status: ytSyncStatus,
+          externalId: uploaded.id,
+        });
+      }
+    }
+
+    const actualPrivacy = uploaded.status?.privacyStatus || privacyStatus;
+    const unverifiedLockNote =
+      requestedPrivacy !== "private" && actualPrivacy === "private" && !publishAtIso
+        ? "Note: Google locks API uploads from unverified projects to Private until your project passes YouTube API audit."
+        : null;
+
+    return NextResponse.json(
+      {
+        ok: true,
+        videoId: uploaded.id,
+        title: uploaded.snippet?.title || title,
+        privacyStatus: actualPrivacy,
+        url: ytUrl,
+        mediaSynced: Boolean(mediaAsset),
+        thumbnailWarning,
+        unverifiedLockNote,
+      },
+      { status: 201 },
+    );
+  } catch (error) {
+    console.error("[youtube/videos/upload] error:", error);
+    const msg = error instanceof Error ? error.message : "Unexpected error uploading video.";
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}

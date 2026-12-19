@@ -1,0 +1,182 @@
+import { NextResponse, type NextRequest } from "next/server";
+import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
+import {
+  CLOUDINARY_THUMBNAILS_FOLDER,
+  deleteCloudinaryAsset,
+  isCloudinaryConfigured,
+  uploadFileToCloudinary,
+} from "@/lib/cloudinary";
+import { connectDB, isDatabaseConfigured } from "@/lib/db";
+import { VideoAsset, type MediaFolder, type VideoLanguage } from "@/models";
+
+export const runtime = "nodejs";
+
+export async function PATCH(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> },
+) {
+  const token = request.cookies.get(ACCESS_COOKIE_NAME)?.value;
+  const session = token ? await verifyAccessToken(token) : null;
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  if (!isDatabaseConfigured()) {
+    return NextResponse.json({ error: "MongoDB is not configured." }, { status: 503 });
+  }
+
+  const { id } = await context.params;
+  await connectDB();
+
+  const asset = await VideoAsset.findById(id);
+  if (!asset) {
+    return NextResponse.json({ error: "Video asset not found." }, { status: 404 });
+  }
+
+  try {
+    const contentType = request.headers.get("content-type") || "";
+    let newThumbFile: File | null = null;
+
+    if (contentType.includes("multipart/form-data")) {
+      const fd = await request.formData();
+      if (fd.has("title")) {
+        const title = String(fd.get("title") || "").trim();
+        if (title) asset.title = title;
+      }
+      if (fd.has("description")) {
+        asset.description = String(fd.get("description") || "").trim();
+      }
+      if (fd.has("tags")) {
+        asset.tags = String(fd.get("tags") || "")
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean);
+      }
+      if (fd.has("folder")) {
+        const f = String(fd.get("folder") || "").toLowerCase();
+        if (f === "all" || f === "youtube" || f === "tiktok" || f === "facebook" || f === "shared") {
+          asset.folder = f as MediaFolder;
+        }
+      }
+      if (fd.has("language")) {
+        const l = String(fd.get("language") || "").toLowerCase();
+        if (l === "ur" || l === "en" || l === "ar") {
+          asset.language = l as VideoLanguage;
+        }
+      }
+      const thumb = fd.get("thumbnail");
+      if (thumb instanceof File && thumb.size > 0) {
+        newThumbFile = thumb;
+      }
+    } else {
+      const body = (await request.json().catch(() => ({}))) as {
+        title?: string;
+        description?: string;
+        tags?: string[] | string;
+        folder?: MediaFolder;
+        language?: VideoLanguage;
+      };
+      if (typeof body.title === "string" && body.title.trim()) {
+        asset.title = body.title.trim();
+      }
+      if (typeof body.description === "string") {
+        asset.description = body.description.trim();
+      }
+      if (body.tags !== undefined) {
+        asset.tags = Array.isArray(body.tags)
+          ? body.tags.map((t) => t.trim()).filter(Boolean)
+          : String(body.tags)
+              .split(",")
+              .map((t) => t.trim())
+              .filter(Boolean);
+      }
+      if (body.folder) {
+        asset.folder = body.folder;
+      }
+      if (body.language) {
+        asset.language = body.language;
+      }
+    }
+
+    // Upload new thumbnail to androon3d/thumbnails & delete old thumbnail from Cloudinary
+    if (newThumbFile) {
+      if (!isCloudinaryConfigured()) {
+        return NextResponse.json(
+          { error: "Cloudinary credentials are not configured." },
+          { status: 503 },
+        );
+      }
+      if (newThumbFile.size > 5 * 1024 * 1024) {
+        return NextResponse.json(
+          { error: "Thumbnail image must be 5 MB or smaller." },
+          { status: 400 },
+        );
+      }
+
+      const oldThumbPublicId = asset.thumbnailPublicId;
+      const thumbBytes = await newThumbFile.arrayBuffer();
+      const uploaded = await uploadFileToCloudinary({
+        buffer: thumbBytes,
+        filename: newThumbFile.name || "thumbnail.jpg",
+        mimeType: newThumbFile.type || "image/jpeg",
+        folder: CLOUDINARY_THUMBNAILS_FOLDER,
+        resourceType: "image",
+        tags: ["androon3d", "thumbnail"],
+      });
+
+      asset.thumbnailUrl = uploaded.secureUrl;
+      asset.thumbnailPublicId = uploaded.publicId;
+
+      if (oldThumbPublicId && oldThumbPublicId !== uploaded.publicId) {
+        await deleteCloudinaryAsset(oldThumbPublicId, "image");
+      }
+    }
+
+    await asset.save();
+    return NextResponse.json({ ok: true, item: asset });
+  } catch (error) {
+    console.error("[media/PATCH] error:", error);
+    const msg = error instanceof Error ? error.message : "Failed to update media asset.";
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
+
+export async function DELETE(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> },
+) {
+  const token = request.cookies.get(ACCESS_COOKIE_NAME)?.value;
+  const session = token ? await verifyAccessToken(token) : null;
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  if (!isDatabaseConfigured()) {
+    return NextResponse.json({ error: "MongoDB is not configured." }, { status: 503 });
+  }
+
+  const { id } = await context.params;
+  await connectDB();
+
+  const asset = await VideoAsset.findById(id);
+  if (!asset) {
+    return NextResponse.json({ error: "Video asset not found." }, { status: 404 });
+  }
+
+  try {
+    // Delete video & attached thumbnail from Cloudinary
+    if (asset.cloudinaryPublicId) {
+      await deleteCloudinaryAsset(asset.cloudinaryPublicId, "video");
+    }
+    if (asset.thumbnailPublicId) {
+      await deleteCloudinaryAsset(asset.thumbnailPublicId, "image");
+    }
+
+    await VideoAsset.deleteOne({ _id: asset._id });
+    return NextResponse.json({ ok: true, deletedId: id });
+  } catch (error) {
+    console.error("[media/DELETE] error:", error);
+    const msg = error instanceof Error ? error.message : "Failed to delete media asset.";
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
