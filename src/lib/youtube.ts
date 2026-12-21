@@ -1,3 +1,5 @@
+import { getAppUrl } from "@/lib/app-url";
+
 /**
  * YouTube Data API v3 OAuth 2.0 + Live Channel / Video / Playlist helper.
  * Reads credentials strictly from server environment variables (.env.local).
@@ -19,30 +21,19 @@ export function getPublicOrigin(request: {
   headers: Headers;
   nextUrl: { origin: string };
 }): string {
-  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
-  if (forwardedHost) {
-    return `${forwardedProto}://${forwardedHost}`;
-  }
-
-  const host = request.headers.get("host")?.trim();
-  if (host && !host.startsWith("0.0.0.0")) {
-    const isLocal = host.startsWith("localhost") || host.startsWith("127.0.0.1");
-    return `${isLocal ? "http" : "https"}://${host}`;
-  }
-
-  return request.nextUrl.origin;
+  return getAppUrl(request);
 }
 
 export function getYouTubeOAuthConfig(origin?: string) {
   const clientId = process.env.YOUTUBE_CLIENT_ID?.trim() || "";
   const clientSecret = process.env.YOUTUBE_CLIENT_SECRET?.trim() || "";
   const configuredRedirect = process.env.YOUTUBE_REDIRECT_URI?.trim() || "";
+  const resolvedOrigin = origin?.trim() || getAppUrl();
   const redirectUri =
     configuredRedirect ||
-    (origin
-      ? `${origin.replace(/\/$/, "")}/api/auth/youtube/callback`
-      : "http://localhost:3000/api/auth/youtube/callback");
+    (resolvedOrigin
+      ? `${resolvedOrigin.replace(/\/$/, "")}/api/auth/youtube/callback`
+      : "/api/auth/youtube/callback");
 
   return {
     configured: Boolean(clientId && clientSecret && redirectUri),
@@ -60,7 +51,7 @@ export function buildYouTubeAuthUrl(state: string, origin?: string): string {
     response_type: "code",
     scope: YOUTUBE_SCOPES.join(" "),
     access_type: "offline",
-    prompt: "consent",
+    prompt: "select_account consent",
     include_granted_scopes: "true",
     state,
   });

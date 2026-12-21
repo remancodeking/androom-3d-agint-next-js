@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { buildAppUrl, getAppUrl, isSecureOrigin } from "@/lib/app-url";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import {
   buildTikTokAuthUrl,
@@ -10,16 +11,16 @@ export async function GET(request: NextRequest) {
   const token = request.cookies.get(ACCESS_COOKIE_NAME)?.value;
   const session = token ? await verifyAccessToken(token) : null;
   if (!session) {
-    return NextResponse.redirect(new URL("/", request.url));
+    return NextResponse.redirect(buildAppUrl("/", request));
   }
 
-  const origin = request.nextUrl.origin;
+  const origin = getAppUrl(request);
   const cfg = getTikTokOAuthConfig(origin);
   if (!cfg.configured) {
-    const target = new URL("/dashboard/tiktok", request.url);
+    const target = buildAppUrl("/dashboard/tiktok", request);
     target.searchParams.set(
       "error",
-      "Add TIKTOK_CLIENT_KEY & TIKTOK_CLIENT_SECRET in .env.local to connect TikTok.",
+      "Add TIKTOK_CLIENT_KEY & TIKTOK_CLIENT_SECRET in environment variables to connect TikTok.",
     );
     return NextResponse.redirect(target);
   }
@@ -31,7 +32,7 @@ export async function GET(request: NextRequest) {
   response.cookies.set(TIKTOK_OAUTH_STATE_COOKIE, state, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: isSecureOrigin(request),
     path: "/",
     maxAge: 600,
   });

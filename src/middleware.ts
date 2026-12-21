@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { buildAppUrl } from "@/lib/app-url";
 import {
   ACCESS_COOKIE_NAME,
   REFRESH_COOKIE_NAME,
@@ -22,12 +23,12 @@ export async function middleware(request: NextRequest) {
     }
 
     if (refreshPayload) {
-      const refreshUrl = new URL("/api/auth/refresh", request.url);
+      const refreshUrl = buildAppUrl("/api/auth/refresh", request);
       refreshUrl.searchParams.set("next", `${pathname}${search}`);
       return NextResponse.redirect(refreshUrl);
     }
 
-    const loginUrl = new URL("/", request.url);
+    const loginUrl = buildAppUrl("/", request);
     loginUrl.searchParams.set("from", `${pathname}${search}`);
     return NextResponse.redirect(loginUrl);
   }
@@ -35,11 +36,11 @@ export async function middleware(request: NextRequest) {
   // Public auth routes (`/` and `/signup`): redirect authenticated users straight to `/dashboard`
   if (pathname === "/" || pathname === "/signup") {
     if (accessPayload) {
-      return NextResponse.redirect(new URL("/dashboard", request.url));
+      return NextResponse.redirect(buildAppUrl("/dashboard", request));
     }
 
     if (refreshPayload) {
-      const refreshUrl = new URL("/api/auth/refresh", request.url);
+      const refreshUrl = buildAppUrl("/api/auth/refresh", request);
       refreshUrl.searchParams.set("next", "/dashboard");
       return NextResponse.redirect(refreshUrl);
     }

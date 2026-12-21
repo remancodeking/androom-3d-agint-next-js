@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { getAppUrl } from "@/lib/app-url";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import { getTikTokOAuthConfig } from "@/lib/tiktok";
@@ -11,7 +12,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const cfg = getTikTokOAuthConfig(request.nextUrl.origin);
+  const cfg = getTikTokOAuthConfig(getAppUrl(request));
 
   let account: {
     accountName: string;

@@ -1,3 +1,5 @@
+import { getAppUrl } from "@/lib/app-url";
+
 /**
  * Facebook / Meta Graph API helper (Facebook Pages ONLY — not personal profiles).
  * Reads credentials strictly from server environment variables (.env.local).
@@ -19,9 +21,10 @@ export function getFacebookConfig(origin?: string) {
   const appSecret = process.env.FACEBOOK_APP_SECRET?.trim() || "";
   const pageId = process.env.FACEBOOK_PAGE_ID?.trim() || "";
   const pageAccessToken = process.env.FACEBOOK_PAGE_ACCESS_TOKEN?.trim() || "";
-  const redirectUri = origin
-    ? `${origin.replace(/\/$/, "")}/api/auth/facebook/callback`
-    : "http://localhost:3001/api/auth/facebook/callback";
+  const resolvedOrigin = origin?.trim() || getAppUrl();
+  const redirectUri = resolvedOrigin
+    ? `${resolvedOrigin.replace(/\/$/, "")}/api/auth/facebook/callback`
+    : "/api/auth/facebook/callback";
 
   const hasDirectPageToken = Boolean(pageId && pageAccessToken);
   const hasOAuthApp = Boolean(appId && appSecret);

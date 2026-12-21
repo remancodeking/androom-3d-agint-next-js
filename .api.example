@@ -1,0 +1,4 @@
+# Local Antigravity Automation Credentials (copy to .api — NEVER commit .api to Git)
+APP_URL=https://your-agent-app-domain.up.railway.app
+API_KEY=agk_live_paste_your_scoped_key_here
+DEFAULT_CHANNEL_ID=paste_channel_object_id_here

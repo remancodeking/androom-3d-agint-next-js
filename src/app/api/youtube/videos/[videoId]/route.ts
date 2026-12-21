@@ -1,12 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { rejectIfApiKeyRequest } from "@/lib/api-auth";
 import { syncCloudinaryPlatformMetadata } from "@/lib/cloudinary";
+import { requireOtpIfConfigured } from "@/lib/otp";
 import {
   parseYouTubeApiError,
   requireYouTubeContext,
   uploadYouTubeThumbnail,
   YT_API_BASE,
 } from "@/lib/youtube-server";
-import { VideoAsset } from "@/models";
+import { ActivityLog, VideoAsset } from "@/models";
 
 export const runtime = "nodejs";
 
@@ -132,12 +134,25 @@ export async function DELETE(
   request: NextRequest,
   context: { params: Promise<{ videoId: string }> },
 ) {
+  const blocked = rejectIfApiKeyRequest(request);
+  if (blocked) return blocked;
+
   const ctx = await requireYouTubeContext(request);
   if (!ctx.ok) return ctx.response;
 
   const { videoId } = await context.params;
   if (!videoId) {
     return NextResponse.json({ error: "Missing videoId." }, { status: 400 });
+  }
+
+  const otpCheck = await requireOtpIfConfigured({
+    proof: request.headers.get("x-otp-proof"),
+    userId: ctx.session.sub,
+    action: "delete_video",
+    targetId: videoId,
+  });
+  if (!otpCheck.ok) {
+    return NextResponse.json({ error: otpCheck.error, otpRequired: true }, { status: 403 });
   }
 
   try {
@@ -173,6 +188,19 @@ export async function DELETE(
         });
       }
     }
+
+    await ActivityLog.create({
+      source: "dashboard",
+      userId: ctx.session.sub,
+      action: "delete",
+      platform: "youtube",
+      channelId: ctx.account._id,
+      channelName: ctx.account.accountName,
+      videoAssetId: matchingAsset?._id || null,
+      videoTitle: matchingAsset?.title || videoId,
+      status: "success",
+      reason: "Permanently deleted YouTube video via dashboard with Email OTP verification.",
+    }).catch(() => undefined);
 
     return NextResponse.json({
       ok: true,

@@ -20,9 +20,12 @@ const STATUS_MAP: Record<
 > = {
   published: { label: "Published", variant: "success" },
   uploaded: { label: "Uploaded", variant: "success" },
+  completed: { label: "Completed", variant: "success" },
   scheduled: { label: "Scheduled", variant: "info" },
   pending: { label: "Pending", variant: "warning" },
   uploading: { label: "Uploading", variant: "info" },
+  processing: { label: "Processing", variant: "info" },
+  dry_run: { label: "Dry Run", variant: "neutral" },
   draft: { label: "Draft", variant: "neutral" },
   failed: { label: "Failed", variant: "danger" },
   none: { label: "Not queued", variant: "neutral" },

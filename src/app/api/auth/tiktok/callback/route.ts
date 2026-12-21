@@ -1,4 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { buildAppUrl, getAppUrl, isSecureOrigin } from "@/lib/app-url";
+import { encryptSecret } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import {
   exchangeTikTokCode,
@@ -6,9 +8,10 @@ import {
   getTikTokOAuthConfig,
   TIKTOK_OAUTH_STATE_COOKIE,
 } from "@/lib/tiktok";
-import { PlatformAccount } from "@/models";
+import { DEFAULT_CHANNEL_SETTINGS, PlatformAccount } from "@/models";
 
 export async function GET(request: NextRequest) {
+  const origin = getAppUrl(request);
   const url = request.nextUrl;
   const oauthError = url.searchParams.get("error");
   const oauthDesc = url.searchParams.get("error_description");
@@ -17,7 +20,7 @@ export async function GET(request: NextRequest) {
   const storedState = request.cookies.get(TIKTOK_OAUTH_STATE_COOKIE)?.value;
 
   const redirectWith = (params: Record<string, string>) => {
-    const dest = new URL("/dashboard/tiktok", request.url);
+    const dest = buildAppUrl("/dashboard/tiktok", request);
     for (const [k, v] of Object.entries(params)) {
       dest.searchParams.set(k, v);
     }
@@ -25,6 +28,7 @@ export async function GET(request: NextRequest) {
     res.cookies.set(TIKTOK_OAUTH_STATE_COOKIE, "", {
       httpOnly: true,
       sameSite: "lax",
+      secure: isSecureOrigin(request),
       path: "/",
       maxAge: 0,
     });
@@ -39,9 +43,8 @@ export async function GET(request: NextRequest) {
     return redirectWith({ error: "Invalid or expired TikTok OAuth state. Please try again." });
   }
 
-  const origin = request.nextUrl.origin;
   if (!getTikTokOAuthConfig(origin).configured) {
-    return redirectWith({ error: "TikTok credentials missing in .env.local." });
+    return redirectWith({ error: "TikTok credentials missing in environment variables." });
   }
 
   try {
@@ -54,22 +57,31 @@ export async function GET(request: NextRequest) {
 
     await connectDB();
 
+    const openId = profile?.openId || tokens.open_id || `tt-${Date.now()}`;
     await PlatformAccount.findOneAndUpdate(
-      { platform: "tiktok" },
+      { platform: "tiktok", channelId: openId },
       {
         $set: {
           platform: "tiktok",
           accountName: profile?.displayName || "TikTok Account",
           handle: profile?.handle || "@tiktok",
-          channelId: profile?.openId || tokens.open_id || "",
+          channelId: openId,
           avatarUrl: profile?.avatarUrl || "",
           connected: true,
           mode: "draft_inbox",
-          accessToken: tokens.access_token,
-          ...(tokens.refresh_token ? { refreshToken: tokens.refresh_token } : {}),
+          accessToken: encryptSecret(tokens.access_token),
+          ...(tokens.refresh_token ? { refreshToken: encryptSecret(tokens.refresh_token) } : {}),
           tokenExpiresAt: new Date(Date.now() + (tokens.expires_in || 86400) * 1000),
           scope: tokens.scope || "",
           lastSyncedAt: new Date(),
+        },
+        $setOnInsert: {
+          language: "en",
+          settings: {
+            ...DEFAULT_CHANNEL_SETTINGS,
+            minDurationSec: 60,
+            preferredAspectRatio: "9:16",
+          },
         },
       },
       { upsert: true, new: true },

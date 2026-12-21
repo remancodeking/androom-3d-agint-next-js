@@ -32,6 +32,7 @@ import {
 } from "@/components/library/PublishToYouTubeModal";
 import type { MediaCounts, MediaLibraryItem } from "@/components/library/types";
 import { UploadMediaModal } from "@/components/library/UploadMediaModal";
+import { OtpConfirmModal } from "@/components/security/OtpConfirmModal";
 import {
   Badge,
   type BadgeVariant,
@@ -39,7 +40,6 @@ import {
   Card,
   CardContent,
   EmptyState,
-  Modal,
   Tabs,
 } from "@/components/ui";
 import type { ToastNotice } from "@/components/youtube/constants";
@@ -170,12 +170,13 @@ export default function MediaLibraryPage() {
     }
   };
 
-  const handleDeleteConfirm = async () => {
+  const handleDeleteWithOtp = async (otpProof: string) => {
     if (!deletingItem) return;
     setDeleteBusy(true);
     try {
       const res = await fetch(`/api/media/${encodeURIComponent(deletingItem.id)}`, {
         method: "DELETE",
+        headers: { "x-otp-proof": otpProof },
       });
       const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
@@ -512,52 +513,18 @@ export default function MediaLibraryPage() {
         onClose={() => setPlaceholderTarget(null)}
       />
 
-      {/* Delete Confirmation Modal */}
-      <Modal
+      {/* OTP-Protected Delete Confirmation Modal */}
+      <OtpConfirmModal
         open={Boolean(deletingItem)}
         onClose={() => !deleteBusy && setDeletingItem(null)}
+        action="delete_video"
+        targetId={deletingItem?.id || ""}
         title="Delete Video from Cloudinary & Library?"
-        description="Removes the MP4 video and its attached thumbnail from Cloudinary and deletes the record from MongoDB."
-        footer={
-          <>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={deleteBusy}
-              onClick={() => setDeletingItem(null)}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              disabled={deleteBusy}
-              onClick={() => void handleDeleteConfirm()}
-            >
-              {deleteBusy ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Deleting...</span>
-                </>
-              ) : (
-                <>
-                  <Trash2 className="h-4 w-4" />
-                  <span>Delete Permanently</span>
-                </>
-              )}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
-          Are you sure you want to delete{" "}
-          <strong className="text-zinc-950 dark:text-zinc-50">
-            &ldquo;{deletingItem?.title}&rdquo;
-          </strong>{" "}
-          from Cloudinary and your Media Library? (Videos already published on YouTube remain on
-          YouTube unless deleted in `/dashboard/youtube`.)
-        </p>
-      </Modal>
+        description={`Verify 6-digit Email OTP to permanently delete "${deletingItem?.title || ""}" from Cloudinary & MongoDB.`}
+        confirmLabel="Verify & Delete"
+        danger
+        onVerified={handleDeleteWithOtp}
+      />
 
       {/* Toast Stack */}
       {toasts.length > 0 ? (

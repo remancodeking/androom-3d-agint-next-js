@@ -10,12 +10,15 @@ import {
   Link2,
   Loader2,
   PlayCircle,
+  Settings,
   Share2,
   Unlink,
 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
+import { useChannelContext } from "@/components/channels/ChannelContext";
+import { OtpConfirmModal } from "@/components/security/OtpConfirmModal";
 import {
   Badge,
   Button,
@@ -70,9 +73,10 @@ function FacebookPageContent() {
 
   const [data, setData] = useState<FacebookStatusData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [disconnecting, setDisconnecting] = useState(false);
+  const [disconnectOtpOpen, setDisconnectOtpOpen] = useState(false);
   const [checklistOpen, setChecklistOpen] = useState(false);
   const [tab, setTab] = useState<FacebookTab>("reels");
+  const { channels, openChannelSettings, refreshChannels } = useChannelContext();
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -91,14 +95,13 @@ function FacebookPageContent() {
     void loadStatus();
   }, [loadStatus, connectedParam]);
 
-  const handleDisconnect = async () => {
-    setDisconnecting(true);
-    try {
-      await fetch("/api/auth/facebook/disconnect", { method: "POST" });
-      await loadStatus();
-    } finally {
-      setDisconnecting(false);
-    }
+  const handleDisconnectWithOtp = async (otpProof: string) => {
+    await fetch("/api/auth/facebook/disconnect", {
+      method: "POST",
+      headers: { "x-otp-proof": otpProof },
+    });
+    await refreshChannels();
+    await loadStatus();
   };
 
   const isConfigured = data?.configured ?? false;
@@ -290,15 +293,31 @@ function FacebookPageContent() {
                   </p>
                 </div>
               </div>
-              <Button
-                variant="danger"
-                size="sm"
-                onClick={handleDisconnect}
-                disabled={disconnecting}
-              >
-                <Unlink className="h-4 w-4" />
-                <span>{disconnecting ? "Disconnecting..." : "Disconnect"}</span>
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => setDisconnectOtpOpen(true)}
+                >
+                  <Unlink className="h-4 w-4" />
+                  <span>Disconnect</span>
+                </Button>
+                {(() => {
+                  const fbChan = channels.find((c) => c.platform === "facebook");
+                  if (!fbChan) return null;
+                  return (
+                    <Button
+                      variant="secondary"
+                      size="icon"
+                      title={`Settings for ${fbChan.accountName}`}
+                      aria-label="Facebook Page settings"
+                      onClick={() => openChannelSettings(fbChan)}
+                    >
+                      <Settings className="h-4 w-4" />
+                    </Button>
+                  );
+                })()}
+              </div>
             </CardContent>
           </Card>
 
@@ -392,6 +411,17 @@ function FacebookPageContent() {
           })()}
         </>
       )}
+      <OtpConfirmModal
+        open={disconnectOtpOpen}
+        onClose={() => setDisconnectOtpOpen(false)}
+        action="disconnect_channel"
+        targetId="facebook"
+        title="Disconnect Facebook Page?"
+        description="Verify 6-digit Email OTP to disconnect this Facebook Page."
+        confirmLabel="Verify & Disconnect"
+        danger
+        onVerified={handleDisconnectWithOtp}
+      />
     </div>
   );
 }

@@ -1,0 +1,50 @@
+# Agent App — Environment Variables Requirements
+# Copy needed keys into `.env.local` (local dev) and Railway Variables (production).
+# NEVER commit `.env.local` or `.api` to Git.
+
+================================================================================
+1. ALREADY CONFIGURED (Keep as-is in .env.local & Railway)
+================================================================================
+MONGODB_URI                # MongoDB connection string (never uses default "test" DB)
+MONGODB_DB_NAME            # Production DB name (e.g. agent_studio_prod)
+JWT_ACCESS_SECRET          # Strong secret for 15m Access JWT
+JWT_REFRESH_SECRET         # Strong secret for 7d Refresh JWT
+JWT_ACCESS_EXPIRES_IN      # Default: 15m
+JWT_REFRESH_EXPIRES_IN     # Default: 7d
+CLOUDINARY_CLOUD_NAME      # Cloudinary cloud name
+CLOUDINARY_API_KEY         # Cloudinary API key
+CLOUDINARY_API_SECRET      # Cloudinary API secret
+YOUTUBE_CLIENT_ID          # Google Cloud OAuth 2.0 Web Client ID (shared across unlimited YouTube channels)
+YOUTUBE_CLIENT_SECRET      # Google Cloud OAuth 2.0 Web Client Secret
+YOUTUBE_PROJECT_ID         # Google Cloud Project ID
+
+================================================================================
+2. REQUIRED NEW VARIABLES (Add to .env.local & Railway)
+================================================================================
+APP_URL                    # Single source of truth public origin (fixes random localhost redirects!)
+                           # Local dev:  http://localhost:3001
+                           # Production: https://androom-3d-agint-next-js-production.up.railway.app
+                           # Note: OAuth callback URLs auto-derive from APP_URL if explicit *_REDIRECT_URI is empty.
+
+TOKEN_ENCRYPTION_KEY       # 32-byte hex key (64 hex chars) for AES-256-GCM encryption of OAuth tokens at rest.
+                           # Generate: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+
+RESEND_API_KEY             # Resend API key (re_...) for 6-digit Email OTP verification & proactive token/publish alerts.
+                           # Get yours at: https://resend.com/api-keys
+
+RESEND_FROM_EMAIL          # Verified sender address for Resend emails.
+                           # Example: Agent Studio <onboarding@resend.dev> (or your verified domain)
+
+================================================================================
+3. OPTIONAL / STRUCTURALLY READY (Plug in later — does NOT block startup)
+================================================================================
+YOUTUBE_REDIRECT_URI       # Optional override (auto-defaults to ${APP_URL}/api/auth/youtube/callback)
+
+TIKTOK_CLIENT_KEY          # TikTok Content Posting API Client Key
+TIKTOK_CLIENT_SECRET       # TikTok Content Posting API Client Secret
+TIKTOK_REDIRECT_URI        # Optional override (auto-defaults to ${APP_URL}/api/auth/tiktok/callback)
+
+FACEBOOK_APP_ID            # Meta App ID (Facebook Pages & Reels)
+FACEBOOK_APP_SECRET        # Meta App Secret
+FACEBOOK_PAGE_ID           # Optional direct Page ID
+FACEBOOK_PAGE_ACCESS_TOKEN # Optional direct long-lived Page Access Token

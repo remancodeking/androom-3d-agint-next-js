@@ -46,7 +46,7 @@ export function Sidebar({ collapsed, onToggleCollapse, user, onLogout }: Sidebar
   return (
     <aside
       className={cn(
-        "hidden md:flex md:flex-col md:shrink-0 border-r border-zinc-200 bg-white transition-[width] duration-200 dark:border-zinc-800/90 dark:bg-[#0c0c0f]",
+        "hidden md:sticky md:top-0 md:flex md:h-screen md:flex-col md:shrink-0 border-r border-zinc-200 bg-white transition-[width] duration-200 dark:border-zinc-800/90 dark:bg-[#0c0c0f]",
         collapsed ? "w-16" : "w-60",
       )}
     >

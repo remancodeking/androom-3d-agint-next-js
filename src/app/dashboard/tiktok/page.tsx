@@ -10,6 +10,7 @@ import {
   Link2,
   Loader2,
   PlaySquare,
+  Settings,
   Settings2,
   ShieldCheck,
   Unlink,
@@ -17,6 +18,8 @@ import {
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
+import { useChannelContext } from "@/components/channels/ChannelContext";
+import { OtpConfirmModal } from "@/components/security/OtpConfirmModal";
 import {
   Badge,
   Button,
@@ -71,9 +74,10 @@ function TikTokPageContent() {
 
   const [data, setData] = useState<TikTokStatusData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [disconnecting, setDisconnecting] = useState(false);
+  const [disconnectOtpOpen, setDisconnectOtpOpen] = useState(false);
   const [checklistOpen, setChecklistOpen] = useState(false);
   const [tab, setTab] = useState<TikTokTab>("drafts");
+  const { channels, openChannelSettings, refreshChannels } = useChannelContext();
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -92,14 +96,13 @@ function TikTokPageContent() {
     void loadStatus();
   }, [loadStatus, connectedParam]);
 
-  const handleDisconnect = async () => {
-    setDisconnecting(true);
-    try {
-      await fetch("/api/auth/tiktok/disconnect", { method: "POST" });
-      await loadStatus();
-    } finally {
-      setDisconnecting(false);
-    }
+  const handleDisconnectWithOtp = async (otpProof: string) => {
+    await fetch("/api/auth/tiktok/disconnect", {
+      method: "POST",
+      headers: { "x-otp-proof": otpProof },
+    });
+    await refreshChannels();
+    await loadStatus();
   };
 
   const isConfigured = data?.configured ?? false;
@@ -282,15 +285,31 @@ function TikTokPageContent() {
                   </p>
                 </div>
               </div>
-              <Button
-                variant="danger"
-                size="sm"
-                onClick={handleDisconnect}
-                disabled={disconnecting}
-              >
-                <Unlink className="h-4 w-4" />
-                <span>{disconnecting ? "Disconnecting..." : "Disconnect"}</span>
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => setDisconnectOtpOpen(true)}
+                >
+                  <Unlink className="h-4 w-4" />
+                  <span>Disconnect</span>
+                </Button>
+                {(() => {
+                  const ttChan = channels.find((c) => c.platform === "tiktok");
+                  if (!ttChan) return null;
+                  return (
+                    <Button
+                      variant="secondary"
+                      size="icon"
+                      title={`Settings for ${ttChan.accountName}`}
+                      aria-label="TikTok channel settings"
+                      onClick={() => openChannelSettings(ttChan)}
+                    >
+                      <Settings className="h-4 w-4" />
+                    </Button>
+                  );
+                })()}
+              </div>
             </CardContent>
           </Card>
 
@@ -407,6 +426,17 @@ function TikTokPageContent() {
           )}
         </>
       )}
+      <OtpConfirmModal
+        open={disconnectOtpOpen}
+        onClose={() => setDisconnectOtpOpen(false)}
+        action="disconnect_channel"
+        targetId="tiktok"
+        title="Disconnect TikTok Account?"
+        description="Verify 6-digit Email OTP to disconnect this TikTok account."
+        confirmLabel="Verify & Disconnect"
+        danger
+        onVerified={handleDisconnectWithOtp}
+      />
     </div>
   );
 }

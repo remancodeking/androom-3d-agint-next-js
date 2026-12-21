@@ -1,12 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
+import { ensureFreshChannelToken } from "@/lib/token-queue";
 import {
   fetchMyYouTubeChannel,
   fetchMyYouTubeVideos,
-  refreshYouTubeAccessToken,
   type RealYouTubeVideo,
 } from "@/lib/youtube";
+import { ACTIVE_CHANNEL_COOKIE_NAME, resolveYouTubeAccount } from "@/lib/youtube-server";
 import { PlatformAccount, VideoAsset } from "@/models";
 
 export async function GET(request: NextRequest) {
@@ -21,6 +22,12 @@ export async function GET(request: NextRequest) {
   }
 
   await connectDB();
+
+  const requestedChannelId =
+    request.nextUrl.searchParams.get("channelId") ||
+    request.headers.get("x-channel-id") ||
+    request.cookies.get(ACTIVE_CHANNEL_COOKIE_NAME)?.value ||
+    "";
 
   // 1. Real Media Library metrics from MongoDB
   const assets = await VideoAsset.find({}).lean();
@@ -43,11 +50,11 @@ export async function GET(request: NextRequest) {
     else notUploadedCount += 1;
   }
 
-  // 2. Real Platform Connection Statuses from MongoDB
+  // 2. Active YouTube + TikTok + Facebook accounts from MongoDB (multi-channel aware)
   const [ytDoc, ttDoc, fbDoc] = await Promise.all([
-    PlatformAccount.findOne({ platform: "youtube" }).select("+accessToken +refreshToken"),
-    PlatformAccount.findOne({ platform: "tiktok" }).lean(),
-    PlatformAccount.findOne({ platform: "facebook" }).lean(),
+    resolveYouTubeAccount(requestedChannelId),
+    PlatformAccount.findOne({ platform: "tiktok", connected: true }).lean(),
+    PlatformAccount.findOne({ platform: "facebook", connected: true }).lean(),
   ]);
 
   let totalYouTubeViews = 0;
@@ -57,24 +64,14 @@ export async function GET(request: NextRequest) {
 
   // 3. Live YouTube channel + videos statistics if connected
   if (ytDoc?.connected && (ytDoc.accessToken || ytDoc.refreshToken)) {
-    let accessToken = ytDoc.accessToken || "";
-    const isExpiring = !ytDoc.tokenExpiresAt || ytDoc.tokenExpiresAt.getTime() <= Date.now() + 60_000;
-
-    if ((!accessToken || isExpiring) && ytDoc.refreshToken) {
+    const tokenRes = await ensureFreshChannelToken(ytDoc);
+    if (!tokenRes.ok) {
+      youtubeError = tokenRes.error;
+      totalSubscribers = ytDoc.subscriberCount ?? 0;
+      totalYouTubeViews = ytDoc.viewCount ?? 0;
+    } else {
       try {
-        const refreshed = await refreshYouTubeAccessToken(ytDoc.refreshToken);
-        accessToken = refreshed.access_token;
-        ytDoc.accessToken = refreshed.access_token;
-        ytDoc.tokenExpiresAt = new Date(Date.now() + (refreshed.expires_in || 3600) * 1000);
-        await ytDoc.save();
-      } catch (err) {
-        youtubeError = err instanceof Error ? err.message : "Failed to refresh YouTube token.";
-      }
-    }
-
-    if (accessToken && !youtubeError) {
-      try {
-        const channel = await fetchMyYouTubeChannel(accessToken);
+        const channel = await fetchMyYouTubeChannel(tokenRes.accessToken);
         if (channel) {
           totalSubscribers = channel.subscriberCount;
           totalYouTubeViews = channel.viewCount;
@@ -87,8 +84,10 @@ export async function GET(request: NextRequest) {
           ytDoc.lastSyncedAt = new Date();
           await ytDoc.save();
 
-          youtubeVideos = await fetchMyYouTubeVideos(accessToken, channel.uploadsPlaylistId);
-          // If channel viewCount is 0 while videos have views, sum video views cleanly
+          youtubeVideos = await fetchMyYouTubeVideos(
+            tokenRes.accessToken,
+            channel.uploadsPlaylistId,
+          );
           const videoViewsSum = youtubeVideos.reduce((acc, v) => acc + v.viewCount, 0);
           if (videoViewsSum > totalYouTubeViews) {
             totalYouTubeViews = videoViewsSum;
@@ -99,9 +98,6 @@ export async function GET(request: NextRequest) {
         totalSubscribers = ytDoc.subscriberCount ?? 0;
         totalYouTubeViews = ytDoc.viewCount ?? 0;
       }
-    } else {
-      totalSubscribers = ytDoc.subscriberCount ?? 0;
-      totalYouTubeViews = ytDoc.viewCount ?? 0;
     }
   }
 
@@ -118,6 +114,7 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({
     ok: true,
     syncedAt: new Date().toISOString(),
+    activeChannelId: ytDoc?._id?.toString() || null,
     kpis: {
       libraryTotal,
       totalYouTubeViews,

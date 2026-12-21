@@ -12,10 +12,21 @@ export {
   type YouTubePlatformStatus,
 } from "./VideoAsset";
 export {
+  DEFAULT_CHANNEL_SETTINGS,
   PlatformAccount,
+  type ChannelLanguageCode,
+  type IChannelSettings,
   type IPlatformAccount,
   type PlatformName,
   type PlatformPostMode,
 } from "./PlatformAccount";
 export { UploadJob, type IUploadJob, type UploadJobStatus } from "./UploadJob";
 export { Playlist, type IPlaylist, type PlaylistPrivacy } from "./Playlist";
+export { ApiKey, API_KEY_SCOPES, type ApiKeyScope, type IApiKey } from "./ApiKey";
+export { OtpChallenge, type IOtpChallenge, type OtpActionType } from "./OtpChallenge";
+export {
+  ActivityLog,
+  type ActivityAction,
+  type ActivityStatus,
+  type IActivityLog,
+} from "./ActivityLog";

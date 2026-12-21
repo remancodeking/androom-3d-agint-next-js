@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { rejectIfApiKeyRequest } from "@/lib/api-auth";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import {
   CLOUDINARY_THUMBNAILS_FOLDER,
@@ -7,7 +8,8 @@ import {
   uploadFileToCloudinary,
 } from "@/lib/cloudinary";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
-import { VideoAsset, type MediaFolder, type VideoLanguage } from "@/models";
+import { requireOtpIfConfigured } from "@/lib/otp";
+import { ActivityLog, VideoAsset, type MediaFolder, type VideoLanguage } from "@/models";
 
 export const runtime = "nodejs";
 
@@ -145,6 +147,9 @@ export async function DELETE(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
+  const blocked = rejectIfApiKeyRequest(request);
+  if (blocked) return blocked;
+
   const token = request.cookies.get(ACCESS_COOKIE_NAME)?.value;
   const session = token ? await verifyAccessToken(token) : null;
   if (!session) {
@@ -156,6 +161,16 @@ export async function DELETE(
   }
 
   const { id } = await context.params;
+  const otpCheck = await requireOtpIfConfigured({
+    proof: request.headers.get("x-otp-proof"),
+    userId: session.sub,
+    action: "delete_video",
+    targetId: id,
+  });
+  if (!otpCheck.ok) {
+    return NextResponse.json({ error: otpCheck.error, otpRequired: true }, { status: 403 });
+  }
+
   await connectDB();
 
   const asset = await VideoAsset.findById(id);
@@ -173,6 +188,17 @@ export async function DELETE(
     }
 
     await VideoAsset.deleteOne({ _id: asset._id });
+    await ActivityLog.create({
+      source: "dashboard",
+      userId: session.sub,
+      action: "delete",
+      platform: "cloudinary",
+      videoAssetId: asset._id,
+      videoTitle: asset.title,
+      status: "success",
+      reason: "Deleted Media Library asset from Cloudinary and MongoDB with Email OTP.",
+    }).catch(() => undefined);
+
     return NextResponse.json({ ok: true, deletedId: id });
   } catch (error) {
     console.error("[media/DELETE] error:", error);

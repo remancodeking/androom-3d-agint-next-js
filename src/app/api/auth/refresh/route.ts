@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { buildAppUrl } from "@/lib/app-url";
 import {
   clearAuthCookies,
   getRefreshExpiresIn,
@@ -116,19 +117,19 @@ export async function GET(request: NextRequest) {
   try {
     const result = await rotateTokens(request);
     if (!result.ok) {
-      const loginUrl = new URL("/", request.url);
+      const loginUrl = buildAppUrl("/", request);
       const res = NextResponse.redirect(loginUrl);
       clearAuthCookies(res);
       return res;
     }
 
-    const targetUrl = new URL(safeNext, request.url);
+    const targetUrl = buildAppUrl(safeNext, request);
     const res = NextResponse.redirect(targetUrl);
     setAuthCookies(res, result.accessToken, result.refreshToken);
     return res;
   } catch (error) {
     console.error("[auth/refresh] GET error:", error);
-    const loginUrl = new URL("/", request.url);
+    const loginUrl = buildAppUrl("/", request);
     const res = NextResponse.redirect(loginUrl);
     clearAuthCookies(res);
     return res;

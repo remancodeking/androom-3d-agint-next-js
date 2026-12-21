@@ -1,0 +1,564 @@
+"use client";
+
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Copy,
+  KeyRound,
+  Loader2,
+  Plus,
+  ShieldAlert,
+  Terminal,
+  Trash2,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { useChannelContext } from "@/components/channels/ChannelContext";
+import { OtpConfirmModal } from "@/components/security/OtpConfirmModal";
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  EmptyState,
+  Input,
+} from "@/components/ui";
+import { copyToClipboard, formatShortDate } from "@/lib/utils";
+import { API_KEY_SCOPES, type ApiKeyScope } from "@/lib/api-scopes";
+
+const SCOPE_LABELS: Record<ApiKeyScope, { label: string; desc: string }> = {
+  "cloudinary:upload": { label: "cloudinary:upload", desc: "Upload rendered MP4s & thumbnails to Cloudinary" },
+  "youtube:publish": { label: "youtube:publish", desc: "Publish videos/Shorts to bound YouTube channel" },
+  "tiktok:publish": { label: "tiktok:publish", desc: "Publish/draft videos to bound TikTok channel" },
+  "facebook:publish": { label: "facebook:publish", desc: "Publish Reels/Videos to bound Facebook Page" },
+  "schedule:manage": { label: "schedule:manage", desc: "Queue posts via next_slot or custom schedule" },
+  "analytics:read": { label: "analytics:read", desc: "Read views, thumbnails, status & live URLs" },
+};
+
+interface ApiKeyListItem {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  scopes: ApiKeyScope[];
+  status: "active" | "expired" | "revoked";
+  channel: {
+    id: string;
+    accountName: string;
+    handle: string;
+    platform: string;
+    language: string;
+  } | null;
+  expiresAt: string;
+  revokedAt: string | null;
+  lastUsedAt: string | null;
+  createdAt: string;
+}
+
+interface CreatedBundle {
+  plaintextKey: string;
+  channelName: string;
+  integration: {
+    baseUrl: string;
+    envSnippet: string;
+    routes: string[];
+    aiPrompt: string;
+  };
+}
+
+export function ApiAccessPanel() {
+  const { channels, activeChannelId } = useChannelContext();
+
+  const [keys, setKeys] = useState<ApiKeyListItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+
+  // Create form state
+  const [name, setName] = useState("");
+  const [channelId, setChannelId] = useState("");
+  const [expiryPreset, setExpiryPreset] = useState<"7d" | "30d" | "90d" | "custom">("30d");
+  const [customExpiresAt, setCustomExpiresAt] = useState("");
+  const [scopes, setScopes] = useState<ApiKeyScope[]>([
+    "cloudinary:upload",
+    "youtube:publish",
+    "schedule:manage",
+    "analytics:read",
+  ]);
+  const [error, setError] = useState<string | null>(null);
+  const [otpOpen, setOtpOpen] = useState(false);
+
+  // One-time reveal state
+  const [createdBundle, setCreatedBundle] = useState<CreatedBundle | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!channelId && (activeChannelId || channels[0]?.id)) {
+      setChannelId(activeChannelId || channels[0]?.id || "");
+    }
+  }, [activeChannelId, channels, channelId]);
+
+  const loadKeys = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch("/api/settings/api-keys", { cache: "no-store" });
+      if (res.ok) {
+        const json = (await res.json()) as { keys?: ApiKeyListItem[] };
+        setKeys(json.keys || []);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadKeys();
+  }, [loadKeys]);
+
+  const toggleScope = (scope: ApiKeyScope) => {
+    setScopes((prev) =>
+      prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope],
+    );
+  };
+
+  const handleRequestCreate = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!name.trim()) {
+      setError("Enter a descriptive name (e.g., Antigravity Urdu Auto-Uploader).");
+      return;
+    }
+    if (!channelId) {
+      setError("Select a connected channel to strictly bind this API key.");
+      return;
+    }
+    if (scopes.length === 0) {
+      setError("Select at least one permission scope.");
+      return;
+    }
+    if (expiryPreset === "custom" && !customExpiresAt) {
+      setError("Pick a custom expiry date.");
+      return;
+    }
+    setOtpOpen(true);
+  };
+
+  const handleCreateWithOtp = async (otpProof: string) => {
+    setError(null);
+    const res = await fetch("/api/settings/api-keys", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-otp-proof": otpProof,
+      },
+      body: JSON.stringify({
+        name: name.trim(),
+        channelId,
+        scopes,
+        expiryPreset,
+        customExpiresAt: expiryPreset === "custom" ? customExpiresAt : undefined,
+      }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      plaintextKey?: string;
+      key?: { channelName?: string };
+      integration?: CreatedBundle["integration"];
+      error?: string;
+    };
+
+    if (!res.ok || !json.plaintextKey || !json.integration) {
+      setError(json.error || "Failed to create API key.");
+      return;
+    }
+
+    setCreatedBundle({
+      plaintextKey: json.plaintextKey,
+      channelName: json.key?.channelName || "",
+      integration: json.integration,
+    });
+    setName("");
+    await loadKeys();
+  };
+
+  const handleRevoke = async (id: string) => {
+    setRevokingId(id);
+    try {
+      const res = await fetch(`/api/settings/api-keys/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        await loadKeys();
+      }
+    } finally {
+      setRevokingId(null);
+    }
+  };
+
+  const copyText = async (label: string, text: string) => {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      setCopiedField(label);
+      setTimeout(() => setCopiedField(null), 2000);
+    } else {
+      setError("Could not access clipboard automatically—please select and copy the text manually.");
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* One-Time Key Reveal + Auto-Generated AI Integration Snippet */}
+      {createdBundle ? (
+        <Card className="border-emerald-300 dark:border-emerald-500/40">
+          <CardHeader>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                <CardTitle>API Key Created — Copy Now (Shown Once Only)</CardTitle>
+              </div>
+              <Button variant="ghost" size="sm" onClick={() => setCreatedBundle(null)}>
+                Dismiss
+              </Button>
+            </div>
+            <CardDescription>
+              Bound strictly to <strong>{createdBundle.channelName}</strong>. Only a SHA-256 hash is
+              stored in MongoDB—this plaintext key cannot be viewed again.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {/* Plaintext Key */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Plaintext API Key
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void copyText("key", createdBundle.plaintextKey)}
+                >
+                  {copiedField === "key" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  <span>{copiedField === "key" ? "Copied" : "Copy Key"}</span>
+                </Button>
+              </div>
+              <pre className="overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-950 px-3.5 py-2.5 font-mono text-xs text-emerald-400 dark:border-zinc-800">
+                {createdBundle.plaintextKey}
+              </pre>
+            </div>
+
+            {/* Local .api Snippet */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Local `.api` File Snippet (`APP_URL` + `API_KEY` + `DEFAULT_CHANNEL_ID`)
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void copyText("env", createdBundle.integration.envSnippet)}
+                >
+                  {copiedField === "env" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  <span>{copiedField === "env" ? "Copied" : "Copy .api"}</span>
+                </Button>
+              </div>
+              <pre className="overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-50 p-3 font-mono text-xs text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">
+                {createdBundle.integration.envSnippet}
+              </pre>
+            </div>
+
+            {/* Available Endpoints */}
+            <div className="space-y-1.5">
+              <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Available Automation Routes
+              </span>
+              <pre className="overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-50 p-3 font-mono text-[11px] text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300">
+                {createdBundle.integration.routes.join("\n")}
+              </pre>
+            </div>
+
+            {/* Ready-to-Use AI Prompt */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  <Terminal className="h-3.5 w-3.5" />
+                  <span>Ready-to-Use Antigravity AI Instruction Prompt</span>
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void copyText("prompt", createdBundle.integration.aiPrompt)}
+                >
+                  {copiedField === "prompt" ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>{copiedField === "prompt" ? "Copied" : "Copy AI Prompt"}</span>
+                </Button>
+              </div>
+              <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg border border-zinc-200 bg-zinc-50 p-3 font-mono text-[11px] leading-relaxed text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">
+                {createdBundle.integration.aiPrompt}
+              </pre>
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/* Create New API Key Card */}
+      <Card>
+        <CardHeader>
+          <div className="flex items-center gap-2">
+            <KeyRound className="h-4 w-4 text-zinc-500" />
+            <CardTitle>Create Channel-Bound Automation API Key</CardTitle>
+          </div>
+          <CardDescription>
+            Keys are strictly bound to a single channel so AI automation never posts an Urdu video
+            to an English channel (or vice versa). Keys can never delete videos or disconnect
+            channels.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleRequestCreate} className="space-y-4">
+            {error ? (
+              <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+            ) : null}
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Key Label
+                </label>
+                <Input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Antigravity Urdu Shorts"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Bind Strictly to Channel
+                </label>
+                <select
+                  value={channelId}
+                  onChange={(e) => setChannelId(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-900 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+                >
+                  {channels.length === 0 ? (
+                    <option value="">No connected channels yet</option>
+                  ) : (
+                    channels.map((ch) => (
+                      <option key={ch.id} value={ch.id}>
+                        {ch.accountName} ({ch.platform.toUpperCase()} · {ch.language.toUpperCase()})
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Key Expiration
+                </label>
+                <select
+                  value={expiryPreset}
+                  onChange={(e) =>
+                    setExpiryPreset(e.target.value as "7d" | "30d" | "90d" | "custom")
+                  }
+                  className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-900 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+                >
+                  <option value="7d">Expires in 7 days</option>
+                  <option value="30d">Expires in 30 days</option>
+                  <option value="90d">Expires in 90 days</option>
+                  <option value="custom">Custom expiry date...</option>
+                </select>
+              </div>
+            </div>
+
+            {expiryPreset === "custom" ? (
+              <div className="max-w-xs space-y-1.5">
+                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Custom Expiry Date &amp; Time
+                </label>
+                <Input
+                  type="datetime-local"
+                  value={customExpiresAt}
+                  onChange={(e) => setCustomExpiresAt(e.target.value)}
+                />
+              </div>
+            ) : null}
+
+            <div className="space-y-2">
+              <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Scoped Permissions
+              </label>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {API_KEY_SCOPES.map((scope) => {
+                  const checked = scopes.includes(scope);
+                  return (
+                    <label
+                      key={scope}
+                      className={`flex items-start gap-2.5 rounded-lg border p-2.5 text-xs transition-colors cursor-pointer ${
+                        checked
+                          ? "border-zinc-900 bg-zinc-50 dark:border-zinc-300 dark:bg-zinc-900"
+                          : "border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleScope(scope)}
+                        className="mt-0.5 h-3.5 w-3.5 accent-zinc-900 dark:accent-zinc-100"
+                      />
+                      <div>
+                        <p className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+                          {SCOPE_LABELS[scope].label}
+                        </p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {SCOPE_LABELS[scope].desc}
+                        </p>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-3 border-t border-zinc-100 pt-3 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800/80">
+              <p className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />
+                <span>Delete protection active: API keys cannot delete videos or disconnect channels.</span>
+              </p>
+              <Button type="submit" size="sm" disabled={channels.length === 0}>
+                <Plus className="h-4 w-4" />
+                <span>Create API Key (OTP Verified)</span>
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+
+      {/* Active & Revoked API Keys Table */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Issued API Keys</CardTitle>
+          <CardDescription>
+            Hashed with SHA-256 at rest. Revoke any key instantaneously.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="p-0">
+          {loading ? (
+            <div className="flex items-center justify-center gap-2 py-10 text-xs text-zinc-500">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span>Loading API keys...</span>
+            </div>
+          ) : keys.length === 0 ? (
+            <div className="p-6">
+              <EmptyState
+                icon={<KeyRound className="h-5 w-5" />}
+                title="No automation API keys yet"
+                description="Create a channel-bound scoped API key above to connect Antigravity or CI workflows."
+              />
+            </div>
+          ) : (
+            <div className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+              {keys.map((k) => (
+                <div
+                  key={k.id}
+                  className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                        {k.name}
+                      </p>
+                      <code className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                        {k.keyPrefix}•••
+                      </code>
+                      <Badge
+                        variant={
+                          k.status === "active"
+                            ? "success"
+                            : k.status === "expired"
+                              ? "warning"
+                              : "danger"
+                        }
+                        className="capitalize"
+                      >
+                        {k.status}
+                      </Badge>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                      {k.channel ? (
+                        <span>
+                          Bound to <strong>{k.channel.accountName}</strong> ({k.channel.platform} ·{" "}
+                          {k.channel.language.toUpperCase()})
+                        </span>
+                      ) : (
+                        <span>Channel removed</span>
+                      )}
+                      <span>·</span>
+                      <span>Expires {formatShortDate(k.expiresAt)}</span>
+                      {k.lastUsedAt ? (
+                        <>
+                          <span>·</span>
+                          <span>Last used {formatShortDate(k.lastUsedAt)}</span>
+                        </>
+                      ) : null}
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {k.scopes.map((s) => (
+                        <code
+                          key={s}
+                          className="rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400"
+                        >
+                          {s}
+                        </code>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="shrink-0">
+                    {k.status === "active" ? (
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        disabled={revokingId === k.id}
+                        onClick={() => void handleRevoke(k.id)}
+                      >
+                        {revokingId === k.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                        <span>Revoke</span>
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <OtpConfirmModal
+        open={otpOpen}
+        onClose={() => setOtpOpen(false)}
+        action="create_api_key"
+        targetId="api_key"
+        title="Verify 6-Digit OTP to Mint API Key"
+        description={`Confirm creating scoped API key "${name}" via Email OTP.`}
+        confirmLabel="Verify & Create Key"
+        danger={false}
+        onVerified={handleCreateWithOtp}
+      />
+    </div>
+  );
+}

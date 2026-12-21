@@ -1,17 +1,19 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { getAppUrl } from "@/lib/app-url";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
+import { normalizeChannelSettings } from "@/lib/channel-presets";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
+import { ensureFreshChannelToken } from "@/lib/token-queue";
 import {
   fetchMyYouTubeChannel,
   fetchMyYouTubePlaylists,
   fetchMyYouTubeVideos,
   getYouTubeOAuthConfig,
-  refreshYouTubeAccessToken,
   type RealYouTubePlaylist,
   type RealYouTubeVideo,
   type YouTubeChannelSummary,
 } from "@/lib/youtube";
-import { PlatformAccount } from "@/models";
+import { ACTIVE_CHANNEL_COOKIE_NAME, resolveYouTubeAccount } from "@/lib/youtube-server";
 
 export async function GET(request: NextRequest) {
   const token = request.cookies.get(ACCESS_COOKIE_NAME)?.value;
@@ -20,13 +22,14 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const cfg = getYouTubeOAuthConfig(request.nextUrl.origin);
+  const cfg = getYouTubeOAuthConfig(getAppUrl(request));
 
   if (!isDatabaseConfigured()) {
     return NextResponse.json({
       configured: cfg.configured,
       connected: false,
       redirectUri: cfg.redirectUri,
+      channelMongoId: null,
       channel: null,
       videos: [],
       playlists: [],
@@ -36,15 +39,20 @@ export async function GET(request: NextRequest) {
 
   await connectDB();
 
-  const doc = await PlatformAccount.findOne({ platform: "youtube" }).select(
-    "+accessToken +refreshToken",
-  );
+  const requestedChannelId =
+    request.nextUrl.searchParams.get("channelId") ||
+    request.headers.get("x-channel-id") ||
+    request.cookies.get(ACTIVE_CHANNEL_COOKIE_NAME)?.value ||
+    "";
+
+  const doc = await resolveYouTubeAccount(requestedChannelId);
 
   if (!doc || !doc.connected || (!doc.accessToken && !doc.refreshToken)) {
     return NextResponse.json({
       configured: cfg.configured,
       connected: false,
       redirectUri: cfg.redirectUri,
+      channelMongoId: null,
       channel: null,
       videos: [],
       playlists: [],
@@ -52,43 +60,34 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  // Ensure a fresh access token (auto-refresh if expired or within 60 seconds)
-  let accessToken = doc.accessToken || "";
-  const isExpiringSoon =
-    !doc.tokenExpiresAt || doc.tokenExpiresAt.getTime() <= Date.now() + 60_000;
-
-  if ((!accessToken || isExpiringSoon) && doc.refreshToken) {
-    try {
-      const refreshed = await refreshYouTubeAccessToken(doc.refreshToken);
-      accessToken = refreshed.access_token;
-      doc.accessToken = refreshed.access_token;
-      doc.tokenExpiresAt = new Date(Date.now() + (refreshed.expires_in || 3600) * 1000);
-      await doc.save();
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : "Failed to refresh Google OAuth token.";
-      return NextResponse.json({
-        configured: cfg.configured,
-        connected: true,
-        redirectUri: cfg.redirectUri,
-        channel: {
-          channelId: doc.channelId || "",
-          title: doc.accountName,
-          handle: doc.handle,
-          description: doc.description || "",
-          avatarUrl: doc.avatarUrl || "",
-          bannerUrl: doc.bannerUrl || "",
-          subscriberCount: doc.subscriberCount ?? 0,
-          videoCount: doc.videoCount ?? 0,
-          viewCount: doc.viewCount ?? 0,
-          uploadsPlaylistId: doc.uploadsPlaylistId || "",
-        },
-        videos: [],
-        playlists: [],
-        apiError: `${msg} Please click Reconnect Channel.`,
-      });
-    }
+  const tokenRes = await ensureFreshChannelToken(doc);
+  if (!tokenRes.ok) {
+    return NextResponse.json({
+      configured: cfg.configured,
+      connected: true,
+      redirectUri: cfg.redirectUri,
+      channelMongoId: doc._id.toString(),
+      language: doc.language || "ur",
+      settings: normalizeChannelSettings(doc.settings),
+      channel: {
+        channelId: doc.channelId || "",
+        title: doc.accountName,
+        handle: doc.handle,
+        description: doc.description || "",
+        avatarUrl: doc.avatarUrl || "",
+        bannerUrl: doc.bannerUrl || "",
+        subscriberCount: doc.subscriberCount ?? 0,
+        videoCount: doc.videoCount ?? 0,
+        viewCount: doc.viewCount ?? 0,
+        uploadsPlaylistId: doc.uploadsPlaylistId || "",
+      },
+      videos: [],
+      playlists: [],
+      apiError: `${tokenRes.error} Please click Reconnect Channel.`,
+    });
   }
 
+  const accessToken = tokenRes.accessToken;
   let channel: YouTubeChannelSummary | null = null;
   let videos: RealYouTubeVideo[] = [];
   let playlists: RealYouTubePlaylist[] = [];
@@ -98,7 +97,6 @@ export async function GET(request: NextRequest) {
     channel = await fetchMyYouTubeChannel(accessToken);
 
     if (channel) {
-      // Keep MongoDB snapshot fresh with real channel name, logo, banner & stats
       doc.accountName = channel.title;
       doc.handle = channel.handle;
       doc.channelId = channel.channelId;
@@ -124,7 +122,6 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     apiError =
       error instanceof Error ? error.message : "Failed to load live data from YouTube Data API v3.";
-    // Fall back to saved real channel snapshot (never mock data)
     channel = {
       channelId: doc.channelId || "",
       title: doc.accountName,
@@ -143,6 +140,9 @@ export async function GET(request: NextRequest) {
     configured: cfg.configured,
     connected: true,
     redirectUri: cfg.redirectUri,
+    channelMongoId: doc._id.toString(),
+    language: doc.language || "ur",
+    settings: normalizeChannelSettings(doc.settings),
     channel,
     videos,
     playlists,

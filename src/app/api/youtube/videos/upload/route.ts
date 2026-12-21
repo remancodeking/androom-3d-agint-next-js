@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { applyChannelMetadataPresets, runPreFlightChecks } from "@/lib/channel-presets";
 import { syncCloudinaryPlatformMetadata } from "@/lib/cloudinary";
 import {
   buildCloudinaryShortUrl,
@@ -6,12 +7,13 @@ import {
   ensureShortsTag,
 } from "@/lib/utils";
 import {
+  addVideoToYouTubePlaylist,
   parseYouTubeApiError,
   requireYouTubeContext,
   uploadYouTubeThumbnail,
   YT_UPLOAD_BASE,
 } from "@/lib/youtube-server";
-import { VideoAsset, type IVideoAsset } from "@/models";
+import { ActivityLog, VideoAsset, type IVideoAsset } from "@/models";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -135,7 +137,25 @@ export async function POST(request: NextRequest) {
       .map((t) => t.trim())
       .filter(Boolean)
       .slice(0, 30);
-    const tags = isShort ? ensureShortsTag(parsedTags) : parsedTags;
+
+    // Apply active channel presets (title prefix/suffix, appended footer, default hashtags, AI disclosure)
+    const presetApplied = applyChannelMetadataPresets({
+      title,
+      description,
+      tags: isShort ? ensureShortsTag(parsedTags) : parsedTags,
+      categoryId,
+      settings: ctx.account.settings,
+    });
+    title = presetApplied.title;
+    description = isShort ? ensureShortsHashtag(presetApplied.description) : presetApplied.description;
+    const tags = isShort ? ensureShortsTag(presetApplied.tags) : presetApplied.tags;
+
+    const preflight = runPreFlightChecks({
+      durationSec: mediaAsset?.durationSec,
+      aspectRatio: mediaAsset?.aspectRatio,
+      thumbnailUrl: mediaAsset?.thumbnailUrl,
+      settings: ctx.account.settings,
+    });
 
     let privacyStatus: "public" | "unlisted" | "private" =
       requestedPrivacy === "public" || requestedPrivacy === "unlisted"
@@ -163,12 +183,14 @@ export async function POST(request: NextRequest) {
       snippet: {
         title,
         description,
-        categoryId,
+        categoryId: presetApplied.categoryId,
+        defaultLanguage: presetApplied.language,
         ...(tags.length > 0 ? { tags } : {}),
       },
       status: {
         privacyStatus,
         selfDeclaredMadeForKids: madeForKids,
+        containsSyntheticMedia: presetApplied.aiGeneratedLabel,
         ...(publishAtIso ? { publishAt: publishAtIso } : {}),
       },
     };
@@ -273,13 +295,21 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Step 3b: Auto-assign to channel's default playlist if configured
+    if (presetApplied.defaultPlaylistId) {
+      await addVideoToYouTubePlaylist(ctx.accessToken, presetApplied.defaultPlaylistId, uploaded.id).catch(
+        () => undefined,
+      );
+    }
+
     const ytUrl = isShort
       ? `https://www.youtube.com/shorts/${uploaded.id}`
       : `https://www.youtube.com/watch?v=${uploaded.id}`;
     const ytSyncStatus = publishAtIso ? "scheduled" : "uploaded";
 
-    // Step 4: Sync status back to MongoDB VideoAsset + Cloudinary context/tags
+    // Step 4: Sync status back to MongoDB VideoAsset + Cloudinary context/tags + ActivityLog
     if (mediaAsset) {
+      mediaAsset.channelId = ctx.account._id;
       mediaAsset.platformStatus.youtube = {
         status: ytSyncStatus,
         videoId: uploaded.id,
@@ -300,6 +330,21 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    await ActivityLog.create({
+      source: "dashboard",
+      userId: ctx.session.sub,
+      action: publishAtIso ? "schedule" : "publish",
+      platform: "youtube",
+      channelId: ctx.account._id,
+      channelName: ctx.account.accountName,
+      videoAssetId: mediaAsset?._id || null,
+      videoTitle: uploaded.snippet?.title || title,
+      status: "success",
+      reason: publishAtIso
+        ? `Scheduled on YouTube for ${publishAtIso}`
+        : `Published to YouTube (${uploaded.id})`,
+    }).catch(() => undefined);
+
     const actualPrivacy = uploaded.status?.privacyStatus || privacyStatus;
     const unverifiedLockNote =
       requestedPrivacy !== "private" && actualPrivacy === "private" && !publishAtIso
@@ -315,6 +360,7 @@ export async function POST(request: NextRequest) {
         url: ytUrl,
         mediaSynced: Boolean(mediaAsset),
         thumbnailWarning,
+        preflightWarnings: preflight.warnings,
         unverifiedLockNote,
       },
       { status: 201 },

@@ -1,13 +1,16 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { buildAppUrl, getAppUrl, isSecureOrigin } from "@/lib/app-url";
+import { encryptSecret } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import {
   exchangeFacebookCode,
   FACEBOOK_OAUTH_STATE_COOKIE,
   getFacebookConfig,
 } from "@/lib/facebook";
-import { PlatformAccount } from "@/models";
+import { DEFAULT_CHANNEL_SETTINGS, PlatformAccount } from "@/models";
 
 export async function GET(request: NextRequest) {
+  const origin = getAppUrl(request);
   const url = request.nextUrl;
   const oauthError = url.searchParams.get("error_description") || url.searchParams.get("error");
   const code = url.searchParams.get("code");
@@ -15,7 +18,7 @@ export async function GET(request: NextRequest) {
   const storedState = request.cookies.get(FACEBOOK_OAUTH_STATE_COOKIE)?.value;
 
   const redirectWith = (params: Record<string, string>) => {
-    const dest = new URL("/dashboard/facebook", request.url);
+    const dest = buildAppUrl("/dashboard/facebook", request);
     for (const [k, v] of Object.entries(params)) {
       dest.searchParams.set(k, v);
     }
@@ -23,6 +26,7 @@ export async function GET(request: NextRequest) {
     res.cookies.set(FACEBOOK_OAUTH_STATE_COOKIE, "", {
       httpOnly: true,
       sameSite: "lax",
+      secure: isSecureOrigin(request),
       path: "/",
       maxAge: 0,
     });
@@ -37,9 +41,8 @@ export async function GET(request: NextRequest) {
     return redirectWith({ error: "Invalid or expired Facebook OAuth state. Please try again." });
   }
 
-  const origin = request.nextUrl.origin;
   if (!getFacebookConfig(origin).hasOAuthApp) {
-    return redirectWith({ error: "Facebook App credentials missing in .env.local." });
+    return redirectWith({ error: "Facebook App credentials missing in environment variables." });
   }
 
   try {
@@ -52,7 +55,7 @@ export async function GET(request: NextRequest) {
     await connectDB();
 
     await PlatformAccount.findOneAndUpdate(
-      { platform: "facebook" },
+      { platform: "facebook", channelId: page.pageId },
       {
         $set: {
           platform: "facebook",
@@ -63,9 +66,13 @@ export async function GET(request: NextRequest) {
           subscriberCount: page.followersCount,
           connected: true,
           mode: "direct_post",
-          accessToken: page.pageAccessToken,
+          accessToken: encryptSecret(page.pageAccessToken),
           tokenExpiresAt: new Date(Date.now() + page.expiresIn * 1000),
           lastSyncedAt: new Date(),
+        },
+        $setOnInsert: {
+          language: "en",
+          settings: { ...DEFAULT_CHANNEL_SETTINGS },
         },
       },
       { upsert: true, new: true },

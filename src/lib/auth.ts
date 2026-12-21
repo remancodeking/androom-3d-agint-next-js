@@ -1,5 +1,6 @@
 import { SignJWT, jwtVerify, type JWTPayload } from "jose";
 import type { NextResponse } from "next/server";
+import { isSecureOrigin } from "@/lib/app-url";
 
 export const ACCESS_COOKIE_NAME = "agent_access_token";
 export const REFRESH_COOKIE_NAME = "agent_refresh_token";
@@ -121,14 +122,14 @@ export function setAuthCookies(
   accessToken: string,
   refreshToken: string,
 ): void {
-  const isProd = process.env.NODE_ENV === "production";
+  const secure = isSecureOrigin();
   const accessMaxAge = parseDurationToSeconds(getAccessExpiresIn(), 15 * 60);
   const refreshMaxAge = parseDurationToSeconds(getRefreshExpiresIn(), 7 * 86400);
 
   response.cookies.set(ACCESS_COOKIE_NAME, accessToken, {
     httpOnly: true,
     sameSite: "lax",
-    secure: isProd,
+    secure,
     path: "/",
     maxAge: accessMaxAge,
   });
@@ -136,25 +137,25 @@ export function setAuthCookies(
   response.cookies.set(REFRESH_COOKIE_NAME, refreshToken, {
     httpOnly: true,
     sameSite: "lax",
-    secure: isProd,
+    secure,
     path: "/",
     maxAge: refreshMaxAge,
   });
 }
 
 export function clearAuthCookies(response: NextResponse): void {
-  const isProd = process.env.NODE_ENV === "production";
+  const secure = isSecureOrigin();
   response.cookies.set(ACCESS_COOKIE_NAME, "", {
     httpOnly: true,
     sameSite: "lax",
-    secure: isProd,
+    secure,
     path: "/",
     maxAge: 0,
   });
   response.cookies.set(REFRESH_COOKIE_NAME, "", {
     httpOnly: true,
     sameSite: "lax",
-    secure: isProd,
+    secure,
     path: "/",
     maxAge: 0,
   });

@@ -1,5 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { buildAppUrl, getAppUrl, isSecureOrigin } from "@/lib/app-url";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
+import { encryptSecret } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import {
   buildFacebookAuthUrl,
@@ -13,17 +15,17 @@ export async function GET(request: NextRequest) {
   const token = request.cookies.get(ACCESS_COOKIE_NAME)?.value;
   const session = token ? await verifyAccessToken(token) : null;
   if (!session) {
-    return NextResponse.redirect(new URL("/", request.url));
+    return NextResponse.redirect(buildAppUrl("/", request));
   }
 
-  const origin = request.nextUrl.origin;
+  const origin = getAppUrl(request);
   const cfg = getFacebookConfig(origin);
 
   if (!cfg.configured) {
-    const target = new URL("/dashboard/facebook", request.url);
+    const target = buildAppUrl("/dashboard/facebook", request);
     target.searchParams.set(
       "error",
-      "Add FACEBOOK_PAGE_ID & FACEBOOK_PAGE_ACCESS_TOKEN (or FACEBOOK_APP_ID & FACEBOOK_APP_SECRET) in .env.local to connect.",
+      "Add FACEBOOK_PAGE_ID & FACEBOOK_PAGE_ACCESS_TOKEN (or FACEBOOK_APP_ID & FACEBOOK_APP_SECRET) in environment variables to connect.",
     );
     return NextResponse.redirect(target);
   }
@@ -33,14 +35,14 @@ export async function GET(request: NextRequest) {
     try {
       const page = await verifyFacebookPageToken(cfg.pageId, cfg.pageAccessToken);
       if (!isDatabaseConfigured()) {
-        const target = new URL("/dashboard/facebook", request.url);
+        const target = buildAppUrl("/dashboard/facebook", request);
         target.searchParams.set("error", "MONGODB_URI is not configured.");
         return NextResponse.redirect(target);
       }
 
       await connectDB();
       await PlatformAccount.findOneAndUpdate(
-        { platform: "facebook" },
+        { platform: "facebook", channelId: page.pageId },
         {
           $set: {
             platform: "facebook",
@@ -51,19 +53,19 @@ export async function GET(request: NextRequest) {
             subscriberCount: page.followersCount,
             connected: true,
             mode: "direct_post",
-            accessToken: cfg.pageAccessToken,
+            accessToken: encryptSecret(cfg.pageAccessToken),
             lastSyncedAt: new Date(),
           },
         },
         { upsert: true, new: true },
       );
 
-      const dest = new URL("/dashboard/facebook", request.url);
+      const dest = buildAppUrl("/dashboard/facebook", request);
       dest.searchParams.set("connected", "1");
       return NextResponse.redirect(dest);
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Failed to verify Facebook Page token.";
-      const dest = new URL("/dashboard/facebook", request.url);
+      const dest = buildAppUrl("/dashboard/facebook", request);
       dest.searchParams.set("error", msg.slice(0, 180));
       return NextResponse.redirect(dest);
     }
@@ -77,7 +79,7 @@ export async function GET(request: NextRequest) {
   response.cookies.set(FACEBOOK_OAUTH_STATE_COOKIE, state, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: isSecureOrigin(request),
     path: "/",
     maxAge: 600,
   });

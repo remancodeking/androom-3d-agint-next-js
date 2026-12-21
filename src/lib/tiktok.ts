@@ -1,3 +1,5 @@
+import { getAppUrl } from "@/lib/app-url";
+
 /**
  * TikTok OAuth v2 & Content Posting API helper.
  * Reads credentials strictly from server environment variables (.env.local).
@@ -16,11 +18,12 @@ export function getTikTokOAuthConfig(origin?: string) {
   const clientKey = process.env.TIKTOK_CLIENT_KEY?.trim() || "";
   const clientSecret = process.env.TIKTOK_CLIENT_SECRET?.trim() || "";
   const envRedirect = process.env.TIKTOK_REDIRECT_URI?.trim() || "";
+  const resolvedOrigin = origin?.trim() || getAppUrl();
   const redirectUri =
     envRedirect ||
-    (origin
-      ? `${origin.replace(/\/$/, "")}/api/auth/tiktok/callback`
-      : "http://localhost:3001/api/auth/tiktok/callback");
+    (resolvedOrigin
+      ? `${resolvedOrigin.replace(/\/$/, "")}/api/auth/tiktok/callback`
+      : "/api/auth/tiktok/callback");
 
   return {
     configured: Boolean(clientKey && clientSecret && redirectUri),

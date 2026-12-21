@@ -13,8 +13,16 @@ export interface ModalProps {
   description?: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  size?: "sm" | "md" | "lg" | "xl";
   className?: string;
 }
+
+const MODAL_SIZE_CLASS: Record<NonNullable<ModalProps["size"]>, string> = {
+  sm: "max-w-md",
+  md: "max-w-lg",
+  lg: "max-w-2xl",
+  xl: "max-w-3xl",
+};
 
 export function Modal({
   open,
@@ -23,6 +31,7 @@ export function Modal({
   description,
   children,
   footer,
+  size = "md",
   className,
 }: ModalProps) {
   useEffect(() => {
@@ -46,7 +55,8 @@ export function Modal({
     >
       <div
         className={cn(
-          "flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-xl dark:border-zinc-800 dark:bg-zinc-950",
+          "flex max-h-[90vh] w-full flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-xl dark:border-zinc-800 dark:bg-zinc-950",
+          MODAL_SIZE_CLASS[size],
           className,
         )}
         onClick={(e) => e.stopPropagation()}

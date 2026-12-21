@@ -1,24 +1,35 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { buildAppUrl, getAppUrl, isSecureOrigin } from "@/lib/app-url";
+import { encryptSecret } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import {
   exchangeYouTubeCode,
   fetchMyYouTubeChannel,
-  getPublicOrigin,
   getYouTubeOAuthConfig,
   YOUTUBE_OAUTH_STATE_COOKIE,
 } from "@/lib/youtube";
-import { PlatformAccount } from "@/models";
+import { DEFAULT_CHANNEL_SETTINGS, PlatformAccount, type ChannelLanguageCode } from "@/models";
+
+const ACTIVE_CHANNEL_COOKIE = "agent_active_channel";
+
+function inferLanguage(defaultLanguage?: string): ChannelLanguageCode {
+  const code = (defaultLanguage || "").toLowerCase().slice(0, 2);
+  if (code === "en" || code === "ur" || code === "hi" || code === "ar" || code === "es") {
+    return code;
+  }
+  return "ur";
+}
 
 export async function GET(request: NextRequest) {
-  const origin = getPublicOrigin(request);
+  const origin = getAppUrl(request);
   const url = request.nextUrl;
   const oauthError = url.searchParams.get("error");
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
   const storedState = request.cookies.get(YOUTUBE_OAUTH_STATE_COOKIE)?.value;
 
-  const redirectWith = (params: Record<string, string>) => {
-    const dest = new URL("/dashboard/youtube", origin);
+  const redirectWith = (params: Record<string, string>, activeChannelMongoId?: string) => {
+    const dest = buildAppUrl("/dashboard/youtube", request);
     for (const [k, v] of Object.entries(params)) {
       dest.searchParams.set(k, v);
     }
@@ -26,9 +37,19 @@ export async function GET(request: NextRequest) {
     res.cookies.set(YOUTUBE_OAUTH_STATE_COOKIE, "", {
       httpOnly: true,
       sameSite: "lax",
+      secure: isSecureOrigin(request),
       path: "/",
       maxAge: 0,
     });
+    if (activeChannelMongoId) {
+      res.cookies.set(ACTIVE_CHANNEL_COOKIE, activeChannelMongoId, {
+        httpOnly: false,
+        sameSite: "lax",
+        secure: isSecureOrigin(request),
+        path: "/",
+        maxAge: 30 * 86400,
+      });
+    }
     return res;
   };
 
@@ -56,11 +77,15 @@ export async function GET(request: NextRequest) {
 
     await connectDB();
 
+    const ytChannelId = channel?.channelId || `yt-${Date.now()}`;
+    const inferredLang = inferLanguage(channel?.defaultLanguage);
+    const existingCount = await PlatformAccount.countDocuments({ connected: true });
+
     const updateDoc: Record<string, unknown> = {
       platform: "youtube",
       accountName: channel?.title || "Connected YouTube Channel",
       handle: channel?.handle || "@youtube-channel",
-      channelId: channel?.channelId || "",
+      channelId: ytChannelId,
       description: channel?.description || "",
       avatarUrl: channel?.avatarUrl || "",
       bannerUrl: channel?.bannerUrl || "",
@@ -70,23 +95,36 @@ export async function GET(request: NextRequest) {
       subscriberCount: channel?.subscriberCount ?? 0,
       videoCount: channel?.videoCount ?? 0,
       viewCount: channel?.viewCount ?? 0,
-      accessToken: tokens.access_token,
+      accessToken: encryptSecret(tokens.access_token),
       tokenExpiresAt: new Date(Date.now() + (tokens.expires_in || 3600) * 1000),
+      tokenRefreshFailures: 0,
       scope: tokens.scope || "",
       lastSyncedAt: new Date(),
     };
 
     if (tokens.refresh_token) {
-      updateDoc.refreshToken = tokens.refresh_token;
+      updateDoc.refreshToken = encryptSecret(tokens.refresh_token);
     }
 
-    await PlatformAccount.findOneAndUpdate(
-      { platform: "youtube" },
-      { $set: updateDoc },
+    // Multi-channel support: match by `{ platform: "youtube", channelId }` so unlimited channels share one Google Cloud OAuth app
+    const saved = await PlatformAccount.findOneAndUpdate(
+      { platform: "youtube", channelId: ytChannelId },
+      {
+        $set: updateDoc,
+        $setOnInsert: {
+          language: inferredLang,
+          isDefault: existingCount === 0,
+          settings: {
+            ...DEFAULT_CHANNEL_SETTINGS,
+            defaultLanguage: inferredLang,
+            timezone: inferredLang === "ur" ? "Asia/Karachi" : "Europe/London",
+          },
+        },
+      },
       { upsert: true, new: true },
     );
 
-    return redirectWith({ connected: "1" });
+    return redirectWith({ connected: "1", channelId: saved._id.toString() }, saved._id.toString());
   } catch (error) {
     console.error("[auth/youtube/callback] error:", error);
     const msg = error instanceof Error ? error.message : "Failed to complete YouTube connection.";

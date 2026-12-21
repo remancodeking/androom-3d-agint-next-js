@@ -4,6 +4,8 @@ out
 .env
 .env.*
 !.env.example
+.api
+!.api.example
 private/
 *.tsbuildinfo
 *.log

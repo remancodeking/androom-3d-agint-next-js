@@ -2,19 +2,47 @@ import { cookies } from "next/headers";
 import { SettingsClient, type EnvServiceStatus } from "@/components/settings/SettingsClient";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { isCloudinaryConfigured } from "@/lib/cloudinary";
-import { getDatabaseName, isDatabaseConfigured } from "@/lib/db";
+import { connectDB, getDatabaseName, isDatabaseConfigured } from "@/lib/db";
+import { isResendConfigured } from "@/lib/resend";
+import { User } from "@/models";
 
 export default async function SettingsPage() {
   const cookieStore = await cookies();
   const accessToken = cookieStore.get(ACCESS_COOKIE_NAME)?.value;
   const session = accessToken ? await verifyAccessToken(accessToken) : null;
 
-  // Read-only boolean checks computed strictly on the server (zero raw secret exposure)
+  let emailVerified = false;
+  if (session?.sub && isDatabaseConfigured()) {
+    try {
+      await connectDB();
+      const dbUser = await User.findById(session.sub).lean();
+      emailVerified = Boolean(dbUser?.emailVerified);
+    } catch {
+      // Non-fatal
+    }
+  }
+
   const envStatuses: EnvServiceStatus[] = [
+    {
+      id: "app_url",
+      name: "Canonical App Origin (APP_URL)",
+      description:
+        "Single source of truth for OAuth callbacks, session cookies, and redirects (prevents localhost bounces).",
+      envVars: ["APP_URL"],
+      configured: Boolean(process.env.APP_URL?.trim()),
+    },
+    {
+      id: "resend",
+      name: "Resend Transactional Email (OTP & Alerts)",
+      description:
+        "Sends 6-digit OTP verification codes for sensitive actions and failure/token-expiry alert emails.",
+      envVars: ["RESEND_API_KEY", "RESEND_FROM_EMAIL"],
+      configured: isResendConfigured(),
+    },
     {
       id: "mongodb",
       name: "MongoDB Database",
-      description: `Primary store for users, refresh tokens, videos, upload jobs, and playlists (DB: ${
+      description: `Primary store for channels, API keys, OTP challenges, videos, upload jobs, and logs (DB: ${
         isDatabaseConfigured() ? getDatabaseName() : "not set"
       }).`,
       envVars: ["MONGODB_URI", "MONGODB_DB_NAME"],
@@ -22,9 +50,10 @@ export default async function SettingsPage() {
     },
     {
       id: "jwt",
-      name: "JWT Access & Refresh Secrets",
-      description: "Signing keys for HttpOnly access tokens and rotating refresh tokens.",
-      envVars: ["JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET"],
+      name: "JWT & Token Encryption Secrets",
+      description:
+        "Signing keys for HttpOnly access/refresh JWTs and AES-256-GCM encryption of stored OAuth tokens.",
+      envVars: ["JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET", "TOKEN_ENCRYPTION_KEY"],
       configured: Boolean(
         process.env.JWT_ACCESS_SECRET?.trim() && process.env.JWT_REFRESH_SECRET?.trim(),
       ),
@@ -38,8 +67,9 @@ export default async function SettingsPage() {
     },
     {
       id: "youtube",
-      name: "YouTube Data API v3",
-      description: "OAuth 2.0 credentials for Shorts, standard uploads, playlists, and branding.",
+      name: "YouTube Data API v3 (Multi-Channel Shared OAuth)",
+      description:
+        "Single Google Cloud OAuth app shared across unlimited connected YouTube channels (English, Urdu, Hindi, etc.).",
       envVars: ["YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REDIRECT_URI"],
       configured: Boolean(
         process.env.YOUTUBE_CLIENT_ID?.trim() && process.env.YOUTUBE_CLIENT_SECRET?.trim(),
@@ -48,16 +78,17 @@ export default async function SettingsPage() {
     {
       id: "tiktok",
       name: "TikTok Content Posting API",
-      description: "App credentials for Inbox Draft uploads and audited Direct Post publishing.",
+      description: "Optional app credentials for TikTok Inbox Drafts and Direct Post uploads.",
       envVars: ["TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET", "TIKTOK_REDIRECT_URI"],
       configured: Boolean(
         process.env.TIKTOK_CLIENT_KEY?.trim() && process.env.TIKTOK_CLIENT_SECRET?.trim(),
       ),
+      optional: true,
     },
     {
       id: "facebook",
       name: "Facebook / Meta Graph API",
-      description: "Facebook Page credentials for publishing Reels (9:16) and Page Videos.",
+      description: "Optional Facebook Page credentials for publishing Reels (9:16) and Page Videos.",
       envVars: [
         "FACEBOOK_APP_ID",
         "FACEBOOK_APP_SECRET",
@@ -67,6 +98,7 @@ export default async function SettingsPage() {
       configured: Boolean(
         process.env.FACEBOOK_APP_ID?.trim() && process.env.FACEBOOK_PAGE_ACCESS_TOKEN?.trim(),
       ),
+      optional: true,
     },
   ];
 
@@ -76,6 +108,7 @@ export default async function SettingsPage() {
         name: session?.name || "Studio Admin",
         email: session?.email || "admin@agentstudio.local",
         role: session?.role || "admin",
+        emailVerified,
       }}
       envStatuses={envStatuses}
     />

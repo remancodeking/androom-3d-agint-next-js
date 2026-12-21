@@ -1,6 +1,6 @@
-import mongoose, { Schema, type Document, type Model } from "mongoose";
+import mongoose, { Schema, type Document, type Model, type Types } from "mongoose";
 
-export type VideoLanguage = "ur" | "en" | "ar";
+export type VideoLanguage = "ur" | "en" | "ar" | "hi" | "es" | "other";
 export type VideoStatus = "draft" | "pending" | "scheduled" | "published" | "failed";
 export type MediaFolder = "all" | "youtube" | "tiktok" | "facebook" | "shared";
 
@@ -55,6 +55,9 @@ export interface IVideoAsset extends Document {
   aspectRatio: "9:16" | "16:9";
   cloudinaryUrl: string;
   cloudinaryPublicId: string;
+  cloudinaryCleanedUpAt?: Date | null;
+  channelId?: Types.ObjectId | null;
+  idempotencyKey?: string;
   thumbnailUrl: string;
   thumbnailPublicId: string;
   folder: MediaFolder;
@@ -70,11 +73,19 @@ const VideoAssetSchema = new Schema<IVideoAsset>(
     slug: { type: String, required: true, unique: true, lowercase: true, trim: true, index: true },
     description: { type: String, default: "" },
     tags: { type: [String], default: [] },
-    language: { type: String, enum: ["ur", "en", "ar"], default: "ur", index: true },
+    language: {
+      type: String,
+      enum: ["ur", "en", "ar", "hi", "es", "other"],
+      default: "ur",
+      index: true,
+    },
     durationSec: { type: Number, default: 0, min: 0 },
     aspectRatio: { type: String, enum: ["9:16", "16:9"], default: "9:16" },
     cloudinaryUrl: { type: String, required: true, default: "" },
     cloudinaryPublicId: { type: String, default: "", index: true },
+    cloudinaryCleanedUpAt: { type: Date, default: null },
+    channelId: { type: Schema.Types.ObjectId, ref: "PlatformAccount", default: null, index: true },
+    idempotencyKey: { type: String, sparse: true, index: true },
     thumbnailUrl: { type: String, default: "" },
     thumbnailPublicId: { type: String, default: "" },
     folder: {

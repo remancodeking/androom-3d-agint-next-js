@@ -17,6 +17,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings,
   ThumbsUp,
   Trash2,
   Tv2,
@@ -26,6 +27,9 @@ import {
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { useChannelContext } from "@/components/channels/ChannelContext";
+import { ChannelSwitcher } from "@/components/channels/ChannelSwitcher";
+import { OtpConfirmModal } from "@/components/security/OtpConfirmModal";
 import {
   Badge,
   Button,
@@ -67,6 +71,7 @@ interface YouTubeLiveResponse {
   configured: boolean;
   connected: boolean;
   redirectUri: string;
+  channelMongoId?: string | null;
   channel: YouTubeChannelSummary | null;
   videos: RealYouTubeVideo[];
   playlists: RealYouTubePlaylist[];
@@ -84,12 +89,13 @@ function YouTubePageContent() {
   const searchParams = useSearchParams();
   const oauthConnectedParam = searchParams.get("connected") === "1";
   const oauthErrorParam = searchParams.get("error");
+  const { channels, activeChannelId, openChannelSettings, refreshChannels } = useChannelContext();
 
   const [tab, setTab] = useState<YouTubeTab>("overview");
   const [data, setData] = useState<YouTubeLiveResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
-  const [disconnecting, setDisconnecting] = useState(false);
+  const [disconnectOtpOpen, setDisconnectOtpOpen] = useState(false);
 
   // Videos tab search & filter
   const [videoSearch, setVideoSearch] = useState("");
@@ -106,6 +112,16 @@ function YouTubePageContent() {
   const [editingPlaylist, setEditingPlaylist] = useState<RealYouTubePlaylist | null>(null);
   const [managingPlaylist, setManagingPlaylist] = useState<RealYouTubePlaylist | null>(null);
   const [deletingPlaylist, setDeletingPlaylist] = useState<RealYouTubePlaylist | null>(null);
+  const [bannerBroken, setBannerBroken] = useState(false);
+  const [avatarBroken, setAvatarBroken] = useState(false);
+
+  useEffect(() => {
+    setBannerBroken(false);
+  }, [data?.channel?.bannerUrl]);
+
+  useEffect(() => {
+    setAvatarBroken(false);
+  }, [data?.channel?.avatarUrl]);
 
   // Toast stack
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
@@ -118,53 +134,60 @@ function YouTubePageContent() {
     }, 6000);
   }, []);
 
-  const loadYouTubeData = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setSyncing(true);
-    else setLoading(true);
-    try {
-      const res = await fetch("/api/youtube/data", { cache: "no-store" });
-      if (res.ok) {
-        const json = (await res.json()) as YouTubeLiveResponse;
-        setData(json);
+  const loadYouTubeData = useCallback(
+    async (isRefresh = false) => {
+      if (isRefresh) setSyncing(true);
+      else setLoading(true);
+      try {
+        const url = activeChannelId
+          ? `/api/youtube/data?channelId=${encodeURIComponent(activeChannelId)}`
+          : "/api/youtube/data";
+        const res = await fetch(url, { cache: "no-store" });
+        if (res.ok) {
+          const json = (await res.json()) as YouTubeLiveResponse;
+          setData(json);
+        }
+      } finally {
+        setLoading(false);
+        setSyncing(false);
       }
-    } finally {
-      setLoading(false);
-      setSyncing(false);
-    }
-  }, []);
+    },
+    [activeChannelId],
+  );
 
   useEffect(() => {
     void loadYouTubeData(false);
-  }, [loadYouTubeData, oauthConnectedParam]);
-
-  const handleDisconnect = async () => {
-    setDisconnecting(true);
-    try {
-      await fetch("/api/youtube/status", { method: "DELETE" });
-      setData((prev) =>
-        prev
-          ? {
-              ...prev,
-              connected: false,
-              channel: null,
-              videos: [],
-              playlists: [],
-              apiError: null,
-            }
-          : prev,
-      );
-      pushToast("info", "Disconnected YouTube channel.");
-    } finally {
-      setDisconnecting(false);
+    if (oauthConnectedParam) {
+      void refreshChannels();
     }
+  }, [loadYouTubeData, oauthConnectedParam, refreshChannels]);
+
+  const handleDisconnectWithOtp = async (otpProof: string) => {
+    const targetId = data?.channelMongoId || activeChannelId || "";
+    const endpoint = targetId
+      ? `/api/channels/${encodeURIComponent(targetId)}`
+      : "/api/youtube/status";
+    const res = await fetch(endpoint, {
+      method: "DELETE",
+      headers: { "x-otp-proof": otpProof },
+    });
+    const json = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      pushToast("error", json.error || "Failed to disconnect YouTube channel.");
+      return;
+    }
+    pushToast("info", "Disconnected YouTube channel.");
+    await refreshChannels();
+    await loadYouTubeData(false);
   };
 
-  const handleDeleteVideoConfirm = async () => {
+  const handleDeleteVideoWithOtp = async (otpProof: string) => {
     if (!deletingVideo) return;
     setDeletingBusy(true);
     try {
       const res = await fetch(`/api/youtube/videos/${encodeURIComponent(deletingVideo.id)}`, {
         method: "DELETE",
+        headers: { "x-otp-proof": otpProof },
       });
       const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
@@ -340,18 +363,20 @@ function YouTubePageContent() {
       ) : (
         <>
           {/* Real Channel Banner + Logo + Name Hero Card (PRESERVED) */}
-          <Card className="overflow-hidden">
-            {channel?.bannerUrl ? (
-              <div className="relative h-32 w-full overflow-hidden border-b border-zinc-200 bg-zinc-950 sm:h-44 dark:border-zinc-800">
+          <Card className="overflow-visible">
+            {channel?.bannerUrl && !bannerBroken ? (
+              <div className="relative h-32 w-full overflow-hidden rounded-t-xl border-b border-zinc-200 bg-zinc-950 sm:h-44 dark:border-zinc-800">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={channel.bannerUrl}
                   alt={`${channel.title} banner`}
+                  referrerPolicy="no-referrer"
+                  onError={() => setBannerBroken(true)}
                   className="h-full w-full object-cover"
                 />
               </div>
             ) : (
-              <div className="flex h-24 w-full items-center justify-center border-b border-zinc-200 bg-zinc-100 text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-500">
+              <div className="flex h-24 w-full items-center justify-center rounded-t-xl border-b border-zinc-200 bg-zinc-100 text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-500">
                 No channel banner set on YouTube
               </div>
             )}
@@ -359,11 +384,13 @@ function YouTubePageContent() {
             <CardContent className="p-5">
               <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-center gap-4 min-w-0">
-                  {channel?.avatarUrl ? (
+                  {channel?.avatarUrl && !avatarBroken ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
                       src={channel.avatarUrl}
                       alt={`${channel.title} logo`}
+                      referrerPolicy="no-referrer"
+                      onError={() => setAvatarBroken(true)}
                       className="h-16 w-16 shrink-0 rounded-full border border-zinc-200 object-cover dark:border-zinc-800"
                     />
                   ) : (
@@ -399,21 +426,43 @@ function YouTubePageContent() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <div className="w-56">
+                    <ChannelSwitcher align="right" />
+                  </div>
                   <a href="/api/auth/youtube/connect">
                     <Button variant="secondary" size="sm">
                       <Link2 className="h-4 w-4" />
-                      <span>Switch / Reconnect</span>
+                      <span>Add Channel</span>
                     </Button>
                   </a>
                   <Button
                     variant="danger"
                     size="sm"
-                    onClick={handleDisconnect}
-                    disabled={disconnecting}
+                    onClick={() => setDisconnectOtpOpen(true)}
                   >
                     <Unlink className="h-4 w-4" />
-                    <span>{disconnecting ? "Disconnecting..." : "Disconnect"}</span>
+                    <span>Disconnect</span>
                   </Button>
+                  {/* Per-Channel Settings Button — Strictly Last Action on Channel Card */}
+                  {(() => {
+                    const matched = channels.find(
+                      (c) =>
+                        c.id === data?.channelMongoId ||
+                        (channel?.channelId && c.channelId === channel.channelId),
+                    );
+                    if (!matched) return null;
+                    return (
+                      <Button
+                        variant="secondary"
+                        size="icon"
+                        title={`Settings for ${matched.accountName}`}
+                        aria-label={`Channel settings for ${matched.accountName}`}
+                        onClick={() => openChannelSettings(matched)}
+                      >
+                        <Settings className="h-4 w-4" />
+                      </Button>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -986,51 +1035,31 @@ function YouTubePageContent() {
         onError={(msg) => pushToast("error", msg)}
       />
 
-      {/* Delete Video Confirmation Modal */}
-      <Modal
+      {/* OTP-Protected Delete Video Modal */}
+      <OtpConfirmModal
         open={Boolean(deletingVideo)}
         onClose={() => !deletingBusy && setDeletingVideo(null)}
-        title="Permanently Delete Video?"
-        description="This action permanently deletes the video from YouTube and cannot be undone."
-        footer={
-          <>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={deletingBusy}
-              onClick={() => setDeletingVideo(null)}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              disabled={deletingBusy}
-              onClick={() => void handleDeleteVideoConfirm()}
-            >
-              {deletingBusy ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Deleting...</span>
-                </>
-              ) : (
-                <>
-                  <Trash2 className="h-4 w-4" />
-                  <span>Delete Permanently</span>
-                </>
-              )}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
-          Are you sure you want to permanently delete{" "}
-          <strong className="text-zinc-950 dark:text-zinc-50">
-            &ldquo;{deletingVideo?.title}&rdquo;
-          </strong>{" "}
-          from your YouTube channel? All views, comments, and analytics for this video will be lost.
-        </p>
-      </Modal>
+        action="delete_video"
+        targetId={deletingVideo?.id || ""}
+        title="Permanently Delete YouTube Video?"
+        description={`Verify 6-digit Email OTP to permanently delete "${deletingVideo?.title || ""}" from YouTube.`}
+        confirmLabel="Verify & Delete Permanently"
+        danger
+        onVerified={handleDeleteVideoWithOtp}
+      />
+
+      {/* OTP-Protected Disconnect Channel Modal */}
+      <OtpConfirmModal
+        open={disconnectOtpOpen}
+        onClose={() => setDisconnectOtpOpen(false)}
+        action="disconnect_channel"
+        targetId={data?.channelMongoId || activeChannelId || "youtube"}
+        title="Disconnect YouTube Channel?"
+        description="Verify 6-digit Email OTP to disconnect this channel and revoke any bound automation API keys."
+        confirmLabel="Verify & Disconnect"
+        danger
+        onVerified={handleDisconnectWithOtp}
+      />
 
       {/* Delete Playlist Confirmation Modal */}
       <Modal
