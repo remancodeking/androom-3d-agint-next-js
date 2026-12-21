@@ -6,6 +6,7 @@ out
 !.env.example
 .api
 !.api.example
+pnpm-workspace.yaml
 private/
 *.tsbuildinfo
 *.log
