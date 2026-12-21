@@ -15,11 +15,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const body = (await request.json().catch(() => ({}))) as { channelId?: string };
+  const targetChannelId =
+    body.channelId?.trim() || request.nextUrl.searchParams.get("channelId")?.trim() || "";
+
   const otpCheck = await requireOtpIfConfigured({
     proof: request.headers.get("x-otp-proof"),
     userId: session.sub,
     action: "disconnect_channel",
-    targetId: "tiktok",
+    targetId: targetChannelId || "tiktok",
   });
   if (!otpCheck.ok) {
     return NextResponse.json({ error: otpCheck.error, otpRequired: true }, { status: 403 });
@@ -27,13 +31,13 @@ export async function POST(request: NextRequest) {
 
   if (isDatabaseConfigured()) {
     await connectDB();
-    await PlatformAccount.updateMany(
-      { platform: "tiktok", connected: true },
-      {
-        $set: { connected: false, avatarUrl: "" },
-        $unset: { accessToken: "", refreshToken: "", tokenExpiresAt: "" },
-      },
-    );
+    const filter = targetChannelId
+      ? { _id: targetChannelId, platform: "tiktok" }
+      : { platform: "tiktok", connected: true };
+    await PlatformAccount.updateMany(filter, {
+      $set: { connected: false, avatarUrl: "" },
+      $unset: { accessToken: "", refreshToken: "", tokenExpiresAt: "" },
+    });
     await ActivityLog.create({
       source: "dashboard",
       userId: session.sub,

@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { authenticateApiKey } from "@/lib/api-auth";
+import { authenticateApiKey, resolveExplicitTargetId } from "@/lib/api-auth";
 import {
   applyChannelMetadataPresets,
   computeNextQueueSlot,
@@ -57,8 +57,13 @@ async function notifyPublishFailure(options: {
 export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => ({}))) as {
     channel_id?: string;
+    target_id?: string;
+    youtube_channel_id?: string;
+    facebook_page_id?: string;
+    tiktok_account_id?: string;
     platform?: PlatformName;
     asset_id?: string;
+    video_asset_id?: string;
     video_url?: string;
     title?: string;
     description?: string;
@@ -73,7 +78,13 @@ export async function POST(request: NextRequest) {
   };
 
   const platform: PlatformName =
-    body.platform === "tiktok" || body.platform === "facebook" ? body.platform : "youtube";
+    body.platform === "tiktok" || body.platform === "facebook"
+      ? body.platform
+      : body.facebook_page_id
+        ? "facebook"
+        : body.tiktok_account_id
+          ? "tiktok"
+          : "youtube";
 
   const requiredScope: ApiKeyScope =
     platform === "youtube"
@@ -82,7 +93,16 @@ export async function POST(request: NextRequest) {
         ? "tiktok:publish"
         : "facebook:publish";
 
-  const auth = await authenticateApiKey(request, requiredScope, body.channel_id);
+  const explicitTargetId = resolveExplicitTargetId({
+    platform,
+    youtube_channel_id: body.youtube_channel_id,
+    facebook_page_id: body.facebook_page_id,
+    tiktok_account_id: body.tiktok_account_id,
+    target_id: body.target_id,
+    channel_id: body.channel_id,
+  });
+
+  const auth = await authenticateApiKey(request, requiredScope, explicitTargetId);
   if (!auth.ok) return auth.response;
 
   const scheduleMode = body.schedule_mode || "immediate";
@@ -123,9 +143,10 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  const resolvedAssetId = body.asset_id || body.video_asset_id;
   let asset: IVideoAsset | null = null;
-  if (body.asset_id) {
-    asset = await VideoAsset.findById(body.asset_id);
+  if (resolvedAssetId) {
+    asset = await VideoAsset.findById(resolvedAssetId);
     if (!asset) {
       return NextResponse.json({ error: "Video asset not found." }, { status: 404 });
     }

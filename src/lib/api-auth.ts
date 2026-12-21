@@ -29,6 +29,43 @@ export function extractBearerApiKey(request: NextRequest): string {
 }
 
 /**
+ * Resolves an explicit destination target ID from request payload / form data / query params.
+ * Supports explicit per-platform keys (`youtube_channel_id`, `facebook_page_id`, `tiktok_account_id`),
+ * generic `target_id`, and backward-compatible `channel_id`.
+ */
+export function resolveExplicitTargetId(
+  fields: {
+    platform?: string | null;
+    youtube_channel_id?: string | null;
+    facebook_page_id?: string | null;
+    tiktok_account_id?: string | null;
+    target_id?: string | null;
+    channel_id?: string | null;
+  },
+  fallbackHeaderOrQuery?: string | null,
+): string {
+  const platform = String(fields.platform || "").toLowerCase();
+  if (platform === "youtube" && fields.youtube_channel_id?.trim()) {
+    return fields.youtube_channel_id.trim();
+  }
+  if (platform === "facebook" && fields.facebook_page_id?.trim()) {
+    return fields.facebook_page_id.trim();
+  }
+  if (platform === "tiktok" && fields.tiktok_account_id?.trim()) {
+    return fields.tiktok_account_id.trim();
+  }
+  return (
+    fields.youtube_channel_id?.trim() ||
+    fields.facebook_page_id?.trim() ||
+    fields.tiktok_account_id?.trim() ||
+    fields.target_id?.trim() ||
+    fields.channel_id?.trim() ||
+    fallbackHeaderOrQuery?.trim() ||
+    ""
+  );
+}
+
+/**
  * Helper to explicitly reject API key requests on destructive dashboard routes
  * (delete video / disconnect channel). Destructive actions are dashboard-only + OTP.
  */

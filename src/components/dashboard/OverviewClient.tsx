@@ -22,7 +22,6 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useChannelContext } from "@/components/channels/ChannelContext";
 import {
   Bar,
   BarChart,
@@ -107,32 +106,25 @@ function truncateLabel(text: string, max = 18): string {
 }
 
 export function OverviewClient() {
-  const { activeChannelId } = useChannelContext();
   const [data, setData] = useState<OverviewPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [sortMode, setSortMode] = useState<SortMode>("views");
 
-  const loadOverview = useCallback(
-    async (isRefresh = false) => {
-      if (isRefresh) setRefreshing(true);
-      else setLoading(true);
-      try {
-        const url = activeChannelId
-          ? `/api/overview?channelId=${encodeURIComponent(activeChannelId)}`
-          : "/api/overview";
-        const res = await fetch(url, { cache: "no-store" });
-        if (res.ok) {
-          const json = (await res.json()) as OverviewPayload;
-          setData(json);
-        }
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
+  const loadOverview = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    try {
+      const res = await fetch("/api/overview", { cache: "no-store" });
+      if (res.ok) {
+        const json = (await res.json()) as OverviewPayload;
+        setData(json);
       }
-    },
-    [activeChannelId],
-  );
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
 
   useEffect(() => {
     void loadOverview(false);

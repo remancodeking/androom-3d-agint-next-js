@@ -24,12 +24,19 @@ export interface ConnectedChannelItem {
   settings: IChannelSettings;
 }
 
+const STORAGE_KEYS: Record<PlatformName, string> = {
+  youtube: "agent_selected_youtube_id",
+  facebook: "agent_selected_facebook_id",
+  tiktok: "agent_selected_tiktok_id",
+};
+
 interface ChannelContextValue {
   channels: ConnectedChannelItem[];
-  activeChannel: ConnectedChannelItem | null;
-  activeChannelId: string | null;
   loading: boolean;
-  selectChannel: (id: string) => Promise<void>;
+  selectedByPlatform: Record<PlatformName, string>;
+  getPlatformChannels: (platform: PlatformName) => ConnectedChannelItem[];
+  getSelectedAccount: (platform: PlatformName) => ConnectedChannelItem | null;
+  selectPlatformAccount: (platform: PlatformName, id: string) => void;
   refreshChannels: () => Promise<void>;
   settingsChannel: ConnectedChannelItem | null;
   openChannelSettings: (channel: ConnectedChannelItem) => void;
@@ -37,11 +44,14 @@ interface ChannelContextValue {
 }
 
 const ChannelContext = createContext<ChannelContextValue | null>(null);
-const STORAGE_KEY = "agent_active_channel_id";
 
 export function ChannelProvider({ children }: { children: React.ReactNode }) {
   const [channels, setChannels] = useState<ConnectedChannelItem[]>([]);
-  const [activeChannelId, setActiveChannelId] = useState<string | null>(null);
+  const [selectedByPlatform, setSelectedByPlatform] = useState<Record<PlatformName, string>>({
+    youtube: "",
+    facebook: "",
+    tiktok: "",
+  });
   const [loading, setLoading] = useState(true);
   const [settingsChannel, setSettingsChannel] = useState<ConnectedChannelItem | null>(null);
 
@@ -51,22 +61,30 @@ export function ChannelProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok) return;
       const json = (await res.json()) as {
         channels?: ConnectedChannelItem[];
-        activeChannelId?: string | null;
       };
       const list = json.channels || [];
       setChannels(list);
 
-      const stored =
-        typeof window !== "undefined" ? window.localStorage.getItem(STORAGE_KEY) : null;
-      const nextActive =
-        list.find((c) => c.id === json.activeChannelId)?.id ||
-        list.find((c) => c.id === stored)?.id ||
-        list[0]?.id ||
-        null;
+      // Reconcile independent per-platform selections cleanly (never forcing one global account across tabs)
+      setSelectedByPlatform((prev) => {
+        const next: Record<PlatformName, string> = { ...prev };
+        for (const platform of ["youtube", "facebook", "tiktok"] as const) {
+          const platformList = list.filter((c) => c.platform === platform);
+          const stored =
+            typeof window !== "undefined" ? window.localStorage.getItem(STORAGE_KEYS[platform]) : null;
+          const current = prev[platform] || stored || "";
 
-      setActiveChannelId(nextActive);
+          if (current === "all") {
+            next[platform] = "all";
+          } else if (platformList.some((c) => c.id === current)) {
+            next[platform] = current;
+          } else {
+            next[platform] = platformList[0]?.id || "";
+          }
+        }
+        return next;
+      });
 
-      // Keep open settings modal synced with latest saved settings
       setSettingsChannel((prev) =>
         prev ? list.find((c) => c.id === prev.id) || null : null,
       );
@@ -79,36 +97,51 @@ export function ChannelProvider({ children }: { children: React.ReactNode }) {
     void refreshChannels();
   }, [refreshChannels]);
 
-  const selectChannel = useCallback(async (id: string) => {
-    setActiveChannelId(id);
+  const selectPlatformAccount = useCallback((platform: PlatformName, id: string) => {
+    setSelectedByPlatform((prev) => ({ ...prev, [platform]: id }));
     if (typeof window !== "undefined") {
-      window.localStorage.setItem(STORAGE_KEY, id);
+      window.localStorage.setItem(STORAGE_KEYS[platform], id);
     }
-    await fetch("/api/channels/active", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ channelId: id }),
-    }).catch(() => undefined);
   }, []);
 
-  const activeChannel = useMemo(
-    () => channels.find((c) => c.id === activeChannelId) || channels[0] || null,
-    [channels, activeChannelId],
+  const getPlatformChannels = useCallback(
+    (platform: PlatformName) => channels.filter((c) => c.platform === platform),
+    [channels],
+  );
+
+  const getSelectedAccount = useCallback(
+    (platform: PlatformName) => {
+      const list = channels.filter((c) => c.platform === platform);
+      const selectedId = selectedByPlatform[platform];
+      if (!selectedId || selectedId === "all") return null;
+      return list.find((c) => c.id === selectedId) || list[0] || null;
+    },
+    [channels, selectedByPlatform],
   );
 
   const value = useMemo<ChannelContextValue>(
     () => ({
       channels,
-      activeChannel,
-      activeChannelId: activeChannel?.id || null,
       loading,
-      selectChannel,
+      selectedByPlatform,
+      getPlatformChannels,
+      getSelectedAccount,
+      selectPlatformAccount,
       refreshChannels,
       settingsChannel,
       openChannelSettings: (ch) => setSettingsChannel(ch),
       closeChannelSettings: () => setSettingsChannel(null),
     }),
-    [channels, activeChannel, loading, selectChannel, refreshChannels, settingsChannel],
+    [
+      channels,
+      loading,
+      selectedByPlatform,
+      getPlatformChannels,
+      getSelectedAccount,
+      selectPlatformAccount,
+      refreshChannels,
+      settingsChannel,
+    ],
   );
 
   return <ChannelContext.Provider value={value}>{children}</ChannelContext.Provider>;

@@ -1,13 +1,33 @@
+# Dependencies & Build Output
 node_modules
 .next
+.next-*/
 out
+*.tsbuildinfo
+*.log
+next-env.d.ts
+pnpm-workspace.yaml
+
+# Security, Secrets & Credentials (NEVER commit)
 .env
 .env.*
 !.env.example
 .api
+.api.*
 !.api.example
-pnpm-workspace.yaml
 private/
-*.tsbuildinfo
-*.log
-next-env.d.ts
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*.json
+*client_secret*.json
+
+# Local Test, Verification & Scratch Files
+channel.json
+test-*
+*.test-output.*
+scratch/
+tmp/
+coverage/

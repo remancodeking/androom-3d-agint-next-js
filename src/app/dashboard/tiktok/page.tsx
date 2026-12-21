@@ -19,6 +19,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useChannelContext } from "@/components/channels/ChannelContext";
+import { PlatformAccountSelector } from "@/components/channels/PlatformAccountSelector";
 import { OtpConfirmModal } from "@/components/security/OtpConfirmModal";
 import {
   Badge,
@@ -77,12 +78,22 @@ function TikTokPageContent() {
   const [disconnectOtpOpen, setDisconnectOtpOpen] = useState(false);
   const [checklistOpen, setChecklistOpen] = useState(false);
   const [tab, setTab] = useState<TikTokTab>("drafts");
-  const { channels, openChannelSettings, refreshChannels } = useChannelContext();
+  const {
+    channels,
+    selectedByPlatform,
+    selectPlatformAccount,
+    openChannelSettings,
+    refreshChannels,
+  } = useChannelContext();
+  const selectedTikTokId = selectedByPlatform.tiktok;
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/tiktok/status", { cache: "no-store" });
+      const url = selectedTikTokId
+        ? `/api/tiktok/status?channelId=${encodeURIComponent(selectedTikTokId)}`
+        : "/api/tiktok/status";
+      const res = await fetch(url, { cache: "no-store" });
       if (res.ok) {
         const json = (await res.json()) as TikTokStatusData;
         setData(json);
@@ -90,7 +101,7 @@ function TikTokPageContent() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [selectedTikTokId]);
 
   useEffect(() => {
     void loadStatus();
@@ -131,15 +142,25 @@ function TikTokPageContent() {
           </div>
         </div>
 
-        <Badge variant={isConnected ? "success" : isConfigured ? "info" : "warning"}>
-          {loading
-            ? "Checking..."
-            : isConnected
-              ? "Connected"
-              : isConfigured
-                ? "OAuth Ready"
-                : "Not Connected"}
-        </Badge>
+        <div className="flex flex-wrap items-center gap-2">
+          <PlatformAccountSelector
+            platform="tiktok"
+            selectedId={selectedTikTokId}
+            onSelect={(id) => selectPlatformAccount("tiktok", id)}
+            connectHref="/api/auth/tiktok/connect"
+            connectDisabled={!isConfigured}
+            align="right"
+          />
+          <Badge variant={isConnected ? "success" : isConfigured ? "info" : "warning"}>
+            {loading
+              ? "Checking..."
+              : isConnected
+                ? "Connected"
+                : isConfigured
+                  ? "OAuth Ready"
+                  : "Not Connected"}
+          </Badge>
+        </div>
       </div>
 
       {connectedParam ? (
@@ -295,7 +316,10 @@ function TikTokPageContent() {
                   <span>Disconnect</span>
                 </Button>
                 {(() => {
-                  const ttChan = channels.find((c) => c.platform === "tiktok");
+                  const ttChan =
+                    channels.find(
+                      (c) => c.platform === "tiktok" && c.id === selectedTikTokId,
+                    ) || channels.find((c) => c.platform === "tiktok");
                   if (!ttChan) return null;
                   return (
                     <Button

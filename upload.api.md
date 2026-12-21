@@ -4,20 +4,29 @@ This file is the authoritative instruction guide for **Antigravity** (and any AI
 
 ---
 
-## 1. Local Credential File (`.api`)
+## 1. Local Credential File (`.api`) & Explicit Destination IDs
 
-Before calling any endpoint, read credentials from the gitignored local `.api` file (`agent-app/.api` or workspace root `.api`):
+Before calling any endpoint, read credentials from the gitignored local `.api` file (`agent-app/.api` or workspace root `.api`), or copy any destination ID directly from **Settings → API Access → Connected Accounts & Destination IDs**:
 
 ```ini
 APP_URL=https://your-agent-app-domain.up.railway.app
 API_KEY=agk_live_...
 DEFAULT_CHANNEL_ID=67...
+YOUTUBE_CHANNEL_ID=UC...
+FACEBOOK_PAGE_ID=...
+TIKTOK_ACCOUNT_ID=...
 ```
 
 - **Header on EVERY request:**
   `Authorization: Bearer $API_KEY`
+- **Explicit Per-Platform Target IDs (No Global UI Channel Required):**
+  Pass the destination explicitly in every upload, publish, or analytics call using:
+  - YouTube: `platform: "youtube"` + `youtube_channel_id` (or `target_id`)
+  - Facebook: `platform: "facebook"` + `facebook_page_id` (or `target_id`)
+  - TikTok: `platform: "tiktok"` + `tiktok_account_id` (or `target_id`)
+  - Both native platform IDs (e.g., YouTube `UC...`, Facebook Page ID, TikTok Account ID) and Studio MongoDB IDs are accepted.
 - **NEVER** print or log the full `API_KEY` in chat responses or commit `.api` to Git.
-- Every API key is **strictly bound to one `channel_id`** and restricted to its granted scopes.
+- Every API key is **strictly bound to its destination** and restricted to its granted scopes.
 - **Delete Protection (Hard Rule):** API keys can **NEVER** delete videos or disconnect channels. Destructive actions are exclusively allowed inside the web dashboard with 6-digit Email OTP verification.
 
 ---
@@ -62,24 +71,27 @@ Perform the **2-step upload + publish/schedule flow**:
      - Default language, category, playlist, and `ai_generated_label` (`containsSyntheticMedia: true`)
    - **Smart Queue (`schedule_mode: "next_slot"`):** Automatically picks the next open slot based on the channel's configured timezone, preferred time slots, and minimum posting interval (e.g., 24h / 48h).
    - **Auto-Retry:** Transient failures retry up to 3 times automatically; if exhausted, an alert email is sent via Resend.
-3. Example (`application/json`):
+3. Example (`application/json` — explicit `platform` + `youtube_channel_id` / `facebook_page_id` / `tiktok_account_id`):
    ```bash
    curl -X POST "$APP_URL/api/v1/publish" \
      -H "Authorization: Bearer $API_KEY" \
      -H "Content-Type: application/json" \
      -d '{
-       "channel_id": "'"$DEFAULT_CHANNEL_ID"'",
-       "video_asset_id": "VIDEO_ASSET_ID_FROM_STEP_1",
        "platform": "youtube",
+       "youtube_channel_id": "'"$YOUTUBE_CHANNEL_ID"'",
+       "target_id": "'"$YOUTUBE_CHANNEL_ID"'",
+       "asset_id": "VIDEO_ASSET_ID_FROM_STEP_1",
        "title": "How Fast Chargers Protect Your Battery",
        "description": "Inside USB-PD negotiation and thermal throttling.",
        "tags": ["fastcharging", "engineering", "shorts"],
        "is_short": true,
-       "privacy": "public",
+       "privacy_status": "public",
        "schedule_mode": "next_slot",
        "idempotency_key": "pub-fast-charger-yt-2026-12-21"
      }'
    ```
+   - For Facebook Pages: pass `"platform": "facebook"` and `"facebook_page_id": "<PAGE_ID>"`.
+   - For TikTok Accounts: pass `"platform": "tiktok"` and `"tiktok_account_id": "<ACCOUNT_ID>"`.
    - Set `"schedule_mode": "immediate"` to publish right away, `"schedule_mode": "next_slot"` for smart queueing, or pass an explicit ISO timestamp in `"publish_at"`.
    - Set `"dry_run": true` to preview the final merged title, description, hashtags, pre-flight warnings, and computed `next_slot` timestamp without publishing.
 4. **Step 3 — Check Job Status** via `GET $APP_URL/api/v1/jobs/<jobId>` until `status` is `"succeeded"` or `"failed"`, then report the live URL / scheduled time and any warnings to the user.

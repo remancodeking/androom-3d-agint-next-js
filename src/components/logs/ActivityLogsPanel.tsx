@@ -34,7 +34,7 @@ interface ActivityLogRow {
 }
 
 export function ActivityLogsPanel() {
-  const { channels, activeChannelId } = useChannelContext();
+  const { channels } = useChannelContext();
   const [logs, setLogs] = useState<ActivityLogRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [channelFilter, setChannelFilter] = useState<string>("all");
@@ -45,7 +45,7 @@ export function ActivityLogsPanel() {
     setLoading(true);
     try {
       const params = new URLSearchParams({
-        channelId: channelFilter === "active" ? activeChannelId || "all" : channelFilter,
+        channelId: channelFilter,
         status: statusFilter,
         source: sourceFilter,
         limit: "80",
@@ -58,7 +58,7 @@ export function ActivityLogsPanel() {
     } finally {
       setLoading(false);
     }
-  }, [channelFilter, activeChannelId, statusFilter, sourceFilter]);
+  }, [channelFilter, statusFilter, sourceFilter]);
 
   useEffect(() => {
     void loadLogs();
@@ -76,7 +76,6 @@ export function ActivityLogsPanel() {
               className="h-9 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200"
             >
               <option value="all">Channel: All</option>
-              {activeChannelId ? <option value="active">Active Channel Only</option> : null}
               {channels.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.accountName} ({c.platform})

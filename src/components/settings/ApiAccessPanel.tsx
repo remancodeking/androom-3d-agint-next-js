@@ -7,10 +7,13 @@ import {
   Copy,
   KeyRound,
   Loader2,
+  PlaySquare,
   Plus,
+  Share2,
   ShieldAlert,
   Terminal,
   Trash2,
+  Tv2,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useChannelContext } from "@/components/channels/ChannelContext";
@@ -69,9 +72,10 @@ interface CreatedBundle {
 }
 
 export function ApiAccessPanel() {
-  const { channels, activeChannelId } = useChannelContext();
+  const { channels } = useChannelContext();
 
   const [keys, setKeys] = useState<ApiKeyListItem[]>([]);
+  const [appUrl, setAppUrl] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
@@ -94,18 +98,19 @@ export function ApiAccessPanel() {
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!channelId && (activeChannelId || channels[0]?.id)) {
-      setChannelId(activeChannelId || channels[0]?.id || "");
+    if (!channelId && channels[0]?.id) {
+      setChannelId(channels[0].id);
     }
-  }, [activeChannelId, channels, channelId]);
+  }, [channels, channelId]);
 
   const loadKeys = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch("/api/settings/api-keys", { cache: "no-store" });
       if (res.ok) {
-        const json = (await res.json()) as { keys?: ApiKeyListItem[] };
+        const json = (await res.json()) as { keys?: ApiKeyListItem[]; appUrl?: string };
         setKeys(json.keys || []);
+        if (json.appUrl) setAppUrl(json.appUrl);
       }
     } finally {
       setLoading(false);
@@ -439,6 +444,231 @@ export function ApiAccessPanel() {
               </Button>
             </div>
           </form>
+        </CardContent>
+      </Card>
+
+      {/* Connected Accounts & Destination IDs Directory */}
+      <Card>
+        <CardHeader>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle>Connected Accounts &amp; Destination IDs</CardTitle>
+              <CardDescription>
+                Copy explicit YouTube Channel IDs, Facebook Page IDs, or TikTok Account IDs for
+                automated API uploads &amp; AI prompts.
+              </CardDescription>
+            </div>
+            {channels.length > 0 ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  const yt = channels.filter((c) => c.platform === "youtube");
+                  const fb = channels.filter((c) => c.platform === "facebook");
+                  const tt = channels.filter((c) => c.platform === "tiktok");
+                  const lines: string[] = [
+                    "# Agent Studio — Connected Destination IDs",
+                    `APP_URL=${appUrl || (typeof window !== "undefined" ? window.location.origin : "")}`,
+                  ];
+                  if (yt.length > 0) {
+                    lines.push("", "# YouTube Channels (use as youtube_channel_id or target_id)");
+                    for (const c of yt) {
+                      lines.push(
+                        `- ${c.accountName} (${c.handle || c.language}): ${c.channelId || c.id}  # studio_id=${c.id}`,
+                      );
+                    }
+                  }
+                  if (fb.length > 0) {
+                    lines.push("", "# Facebook Pages (use as facebook_page_id or target_id)");
+                    for (const c of fb) {
+                      lines.push(
+                        `- ${c.accountName} (${c.handle || c.language}): ${c.channelId || c.id}  # studio_id=${c.id}`,
+                      );
+                    }
+                  }
+                  if (tt.length > 0) {
+                    lines.push("", "# TikTok Accounts (use as tiktok_account_id or target_id)");
+                    for (const c of tt) {
+                      lines.push(
+                        `- ${c.accountName} (${c.handle || c.language}): ${c.channelId || c.id}  # studio_id=${c.id}`,
+                      );
+                    }
+                  }
+                  void copyText("all-destination-ids", lines.join("\n"));
+                }}
+              >
+                {copiedField === "all-destination-ids" ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {copiedField === "all-destination-ids" ? "Copied All IDs!" : "Copy All IDs"}
+                </span>
+              </Button>
+            ) : null}
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {channels.length === 0 ? (
+            <EmptyState
+              icon={<Terminal className="h-5 w-5" />}
+              title="No connected destinations yet"
+              description="Connect a YouTube Channel, Facebook Page, or TikTok Account from its tab to view and copy its ID here."
+            />
+          ) : (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+              {(
+                [
+                  {
+                    platform: "youtube" as const,
+                    heading: "YouTube Channels",
+                    idField: "youtube_channel_id",
+                    icon: <Tv2 className="h-4 w-4 text-red-500" />,
+                    empty: "No YouTube channels connected",
+                  },
+                  {
+                    platform: "facebook" as const,
+                    heading: "Facebook Pages",
+                    idField: "facebook_page_id",
+                    icon: <Share2 className="h-4 w-4 text-blue-500" />,
+                    empty: "No Facebook Pages connected",
+                  },
+                  {
+                    platform: "tiktok" as const,
+                    heading: "TikTok Accounts",
+                    idField: "tiktok_account_id",
+                    icon: <PlaySquare className="h-4 w-4 text-zinc-900 dark:text-zinc-100" />,
+                    empty: "No TikTok accounts connected",
+                  },
+                ] as const
+              ).map((group) => {
+                const items = channels.filter((c) => c.platform === group.platform);
+                return (
+                  <div
+                    key={group.platform}
+                    className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60"
+                  >
+                    <div className="mb-2.5 flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        {group.icon}
+                        <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                          {group.heading}
+                        </span>
+                      </div>
+                      <Badge variant="neutral">{items.length}</Badge>
+                    </div>
+
+                    {items.length === 0 ? (
+                      <p className="py-3 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {group.empty}
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {items.map((acc) => {
+                          const displayId = acc.channelId || acc.id;
+                          const copyKey = `dest-${acc.id}`;
+                          const isCopied = copiedField === copyKey;
+                          return (
+                            <div
+                              key={acc.id}
+                              className="flex items-center justify-between gap-2 rounded-md border border-zinc-200 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900/70"
+                            >
+                              <div className="min-w-0">
+                                <p className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                                  {acc.accountName}
+                                </p>
+                                <code className="mt-0.5 block truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                                  {displayId}
+                                </code>
+                              </div>
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                className="shrink-0"
+                                onClick={() => void copyText(copyKey, displayId)}
+                              >
+                                {isCopied ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                                <span>{isCopied ? "Copied!" : "Copy ID"}</span>
+                              </Button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Explicit Destination ID API Example */}
+          <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/70">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                <Terminal className="h-3.5 w-3.5 text-zinc-500" />
+                <span>Automated Upload &amp; Publish Payload (Explicit Platform + Target ID)</span>
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  const sampleYt = channels.find((c) => c.platform === "youtube");
+                  const sampleTarget = sampleYt?.channelId || sampleYt?.id || "YOUR_YOUTUBE_CHANNEL_ID";
+                  const example = JSON.stringify(
+                    {
+                      platform: "youtube",
+                      youtube_channel_id: sampleTarget,
+                      target_id: sampleTarget,
+                      asset_id: "VIDEO_ASSET_ID_FROM_UPLOAD",
+                      title: "How Liquid-Cooled AI Data Centers Work",
+                      is_short: true,
+                      schedule_mode: "next_slot",
+                      idempotency_key: "pub-example-001",
+                    },
+                    null,
+                    2,
+                  );
+                  void copyText("example-payload", example);
+                }}
+              >
+                {copiedField === "example-payload" ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                <span>{copiedField === "example-payload" ? "Copied!" : "Copy JSON"}</span>
+              </Button>
+            </div>
+            <p className="mb-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+              Pass <code>youtube_channel_id</code>, <code>facebook_page_id</code>,{" "}
+              <code>tiktok_account_id</code>, or <code>target_id</code> directly in{" "}
+              <code>POST /api/v1/upload</code>, <code>POST /api/v1/publish</code>, and{" "}
+              <code>GET /api/v1/analytics</code> (both native platform IDs and Studio IDs are accepted).
+            </p>
+            <pre className="overflow-x-auto rounded-md border border-zinc-200 bg-white p-3 font-mono text-[11px] text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">
+{`POST ${appUrl || "https://your-domain"}/api/v1/publish
+Authorization: Bearer <API_KEY>
+Content-Type: application/json
+
+{
+  "platform": "youtube",               // "youtube" | "facebook" | "tiktok"
+  "youtube_channel_id": "${channels.find((c) => c.platform === "youtube")?.channelId || "UC..."}",
+  // Or for Facebook: "facebook_page_id": "<PAGE_ID>"
+  // Or for TikTok:   "tiktok_account_id": "<ACCOUNT_ID>"
+  "asset_id": "<VIDEO_ASSET_ID>",
+  "title": "Your Video Title",
+  "is_short": true,
+  "schedule_mode": "next_slot"
+}`}
+            </pre>
+          </div>
         </CardContent>
       </Card>
 

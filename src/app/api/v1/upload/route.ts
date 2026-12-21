@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { authenticateApiKey } from "@/lib/api-auth";
+import { authenticateApiKey, resolveExplicitTargetId } from "@/lib/api-auth";
 import { applyChannelMetadataPresets, runPreFlightChecks } from "@/lib/channel-presets";
 import {
   CLOUDINARY_THUMBNAILS_FOLDER,
@@ -41,7 +41,15 @@ async function notifyFailure(title: string, channelName: string, reason: string,
 
 export async function POST(request: NextRequest) {
   const contentType = request.headers.get("content-type") || "";
-  let channelIdParam = request.nextUrl.searchParams.get("channel_id") || "";
+  const queryTargetId = resolveExplicitTargetId({
+    platform: request.nextUrl.searchParams.get("platform"),
+    youtube_channel_id: request.nextUrl.searchParams.get("youtube_channel_id"),
+    facebook_page_id: request.nextUrl.searchParams.get("facebook_page_id"),
+    tiktok_account_id: request.nextUrl.searchParams.get("tiktok_account_id"),
+    target_id: request.nextUrl.searchParams.get("target_id"),
+    channel_id: request.nextUrl.searchParams.get("channel_id"),
+  });
+  let channelIdParam = queryTargetId;
   let title = "";
   let description = "";
   let tags: string[] = [];
@@ -57,7 +65,17 @@ export async function POST(request: NextRequest) {
 
   if (contentType.includes("multipart/form-data")) {
     const fd = await request.formData();
-    channelIdParam = String(fd.get("channel_id") || channelIdParam).trim();
+    channelIdParam = resolveExplicitTargetId(
+      {
+        platform: String(fd.get("platform") || ""),
+        youtube_channel_id: String(fd.get("youtube_channel_id") || ""),
+        facebook_page_id: String(fd.get("facebook_page_id") || ""),
+        tiktok_account_id: String(fd.get("tiktok_account_id") || ""),
+        target_id: String(fd.get("target_id") || ""),
+        channel_id: String(fd.get("channel_id") || ""),
+      },
+      channelIdParam,
+    );
     title = String(fd.get("title") || "").trim();
     description = String(fd.get("description") || "").trim();
     tags = String(fd.get("tags") || "")
@@ -83,6 +101,11 @@ export async function POST(request: NextRequest) {
     if (maybeThumb instanceof File && maybeThumb.size > 0) thumbFile = maybeThumb;
   } else {
     const body = (await request.json().catch(() => ({}))) as {
+      platform?: string;
+      youtube_channel_id?: string;
+      facebook_page_id?: string;
+      tiktok_account_id?: string;
+      target_id?: string;
       channel_id?: string;
       title?: string;
       description?: string;
@@ -95,7 +118,7 @@ export async function POST(request: NextRequest) {
       duration_sec?: number;
       aspect_ratio?: "9:16" | "16:9";
     };
-    channelIdParam = String(body.channel_id || channelIdParam).trim();
+    channelIdParam = resolveExplicitTargetId(body, channelIdParam);
     title = String(body.title || "").trim();
     description = String(body.description || "").trim();
     tags = Array.isArray(body.tags)

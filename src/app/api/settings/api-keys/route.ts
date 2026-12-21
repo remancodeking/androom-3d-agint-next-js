@@ -18,16 +18,26 @@ function buildIntegrationBundle(options: {
   rawKey: string;
   appUrl: string;
   channelId: string;
+  platformAccountId: string;
   channelName: string;
   platform: string;
   language: string;
   scopes: ApiKeyScope[];
 }) {
   const base = options.appUrl || "https://your-production-domain.example";
+  const explicitField =
+    options.platform === "facebook"
+      ? "facebook_page_id"
+      : options.platform === "tiktok"
+        ? "tiktok_account_id"
+        : "youtube_channel_id";
+  const targetVal = options.platformAccountId || options.channelId;
+
   const envSnippet = [
     `APP_URL=${base}`,
     `API_KEY=${options.rawKey}`,
     `DEFAULT_CHANNEL_ID=${options.channelId}`,
+    `${explicitField.toUpperCase()}=${targetVal}`,
   ].join("\n");
 
   const routes = [
@@ -35,18 +45,18 @@ function buildIntegrationBundle(options: {
     `POST ${base}/api/v1/publish`,
     `GET  ${base}/api/v1/jobs/:job_id`,
     `GET  ${base}/api/v1/channels`,
-    `GET  ${base}/api/v1/analytics?channel_id=${options.channelId}`,
+    `GET  ${base}/api/v1/analytics?${explicitField}=${targetVal}`,
   ];
 
-  const aiPrompt = `Use Agent Studio API (see upload.api.md and .api) bound strictly to channel "${options.channelName}" (${options.platform}, language: ${options.language}, channel_id: ${options.channelId}).
+  const aiPrompt = `Use Agent Studio API (see upload.api.md and .api) bound strictly to ${options.platform} destination "${options.channelName}" (language: ${options.language}, ${explicitField}: "${targetVal}", studio_channel_id: "${options.channelId}").
 Base URL: ${base}
 API Key: ${options.rawKey}
 Allowed Scopes: ${options.scopes.join(", ")}
 
 Workflow:
 1. Grab the latest rendered output MP4 from the matching ${options.language.toUpperCase()} Remotion engine.
-2. Call POST ${base}/api/v1/upload (with idempotency_key) to upload once to Cloudinary.
-3. If asked to publish to ${options.platform}, call POST ${base}/api/v1/publish with channel_id="${options.channelId}" and schedule_mode="next_slot" (or "immediate") so channel presets, description footer, hashtags, and ai_generated_label apply automatically.
+2. Call POST ${base}/api/v1/upload with platform="${options.platform}", ${explicitField}="${targetVal}", and idempotency_key to upload once to Cloudinary.
+3. If asked to publish to ${options.platform}, call POST ${base}/api/v1/publish with platform="${options.platform}", ${explicitField}="${targetVal}", target_id="${targetVal}", asset_id="<ASSET_ID>", and schedule_mode="next_slot" (or "immediate") so channel presets, description footer, hashtags, and ai_generated_label apply automatically.
 4. Poll GET ${base}/api/v1/jobs/<job_id> until completed and report the live URL.`;
 
   return { baseUrl: base, envSnippet, routes, aiPrompt };
@@ -219,6 +229,7 @@ export async function POST(request: NextRequest) {
       rawKey,
       appUrl: getAppUrl(request),
       channelId: channel._id.toString(),
+      platformAccountId: channel.channelId || "",
       channelName: channel.accountName,
       platform: channel.platform,
       language: channel.language || "en",

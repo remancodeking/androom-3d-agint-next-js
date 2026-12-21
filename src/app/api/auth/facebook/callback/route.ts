@@ -46,7 +46,7 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const page = await exchangeFacebookCode(code, origin);
+    const { pages } = await exchangeFacebookCode(code, origin);
 
     if (!isDatabaseConfigured()) {
       return redirectWith({ error: "MONGODB_URI is not configured." });
@@ -54,31 +54,35 @@ export async function GET(request: NextRequest) {
 
     await connectDB();
 
-    await PlatformAccount.findOneAndUpdate(
-      { platform: "facebook", channelId: page.pageId },
-      {
-        $set: {
-          platform: "facebook",
-          accountName: page.name,
-          handle: page.handle,
-          channelId: page.pageId,
-          avatarUrl: page.avatarUrl,
-          subscriberCount: page.followersCount,
-          connected: true,
-          mode: "direct_post",
-          accessToken: encryptSecret(page.pageAccessToken),
-          tokenExpiresAt: new Date(Date.now() + page.expiresIn * 1000),
-          lastSyncedAt: new Date(),
+    for (const page of pages) {
+      await PlatformAccount.findOneAndUpdate(
+        { platform: "facebook", channelId: page.pageId },
+        {
+          $set: {
+            platform: "facebook",
+            accountName: page.name,
+            handle: page.handle,
+            channelId: page.pageId,
+            description: page.about,
+            avatarUrl: page.avatarUrl,
+            bannerUrl: page.bannerUrl,
+            subscriberCount: page.followersCount,
+            connected: true,
+            mode: "direct_post",
+            accessToken: encryptSecret(page.pageAccessToken),
+            tokenExpiresAt: new Date(Date.now() + page.expiresIn * 1000),
+            lastSyncedAt: new Date(),
+          },
+          $setOnInsert: {
+            language: "en",
+            settings: { ...DEFAULT_CHANNEL_SETTINGS },
+          },
         },
-        $setOnInsert: {
-          language: "en",
-          settings: { ...DEFAULT_CHANNEL_SETTINGS },
-        },
-      },
-      { upsert: true, new: true },
-    );
+        { upsert: true, new: true },
+      );
+    }
 
-    return redirectWith({ connected: "1" });
+    return redirectWith({ connected: "1", count: String(pages.length) });
   } catch (error) {
     console.error("[auth/facebook/callback] error:", error);
     const msg = error instanceof Error ? error.message : "Failed to connect Facebook Page.";

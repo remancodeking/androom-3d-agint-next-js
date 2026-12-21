@@ -28,7 +28,7 @@ import {
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useChannelContext } from "@/components/channels/ChannelContext";
-import { ChannelSwitcher } from "@/components/channels/ChannelSwitcher";
+import { PlatformAccountSelector } from "@/components/channels/PlatformAccountSelector";
 import { OtpConfirmModal } from "@/components/security/OtpConfirmModal";
 import {
   Badge,
@@ -89,7 +89,14 @@ function YouTubePageContent() {
   const searchParams = useSearchParams();
   const oauthConnectedParam = searchParams.get("connected") === "1";
   const oauthErrorParam = searchParams.get("error");
-  const { channels, activeChannelId, openChannelSettings, refreshChannels } = useChannelContext();
+  const {
+    channels,
+    selectedByPlatform,
+    selectPlatformAccount,
+    openChannelSettings,
+    refreshChannels,
+  } = useChannelContext();
+  const selectedYouTubeId = selectedByPlatform.youtube;
 
   const [tab, setTab] = useState<YouTubeTab>("overview");
   const [data, setData] = useState<YouTubeLiveResponse | null>(null);
@@ -139,8 +146,8 @@ function YouTubePageContent() {
       if (isRefresh) setSyncing(true);
       else setLoading(true);
       try {
-        const url = activeChannelId
-          ? `/api/youtube/data?channelId=${encodeURIComponent(activeChannelId)}`
+        const url = selectedYouTubeId
+          ? `/api/youtube/data?channelId=${encodeURIComponent(selectedYouTubeId)}`
           : "/api/youtube/data";
         const res = await fetch(url, { cache: "no-store" });
         if (res.ok) {
@@ -152,7 +159,7 @@ function YouTubePageContent() {
         setSyncing(false);
       }
     },
-    [activeChannelId],
+    [selectedYouTubeId],
   );
 
   useEffect(() => {
@@ -163,7 +170,12 @@ function YouTubePageContent() {
   }, [loadYouTubeData, oauthConnectedParam, refreshChannels]);
 
   const handleDisconnectWithOtp = async (otpProof: string) => {
-    const targetId = data?.channelMongoId || activeChannelId || "";
+    const targetId =
+      data?.channelMongoId && data.channelMongoId !== "all"
+        ? data.channelMongoId
+        : selectedYouTubeId && selectedYouTubeId !== "all"
+          ? selectedYouTubeId
+          : "";
     const endpoint = targetId
       ? `/api/channels/${encodeURIComponent(targetId)}`
       : "/api/youtube/status";
@@ -426,23 +438,29 @@ function YouTubePageContent() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="w-56">
-                    <ChannelSwitcher align="right" />
-                  </div>
+                  <PlatformAccountSelector
+                    platform="youtube"
+                    selectedId={selectedYouTubeId}
+                    onSelect={(id) => selectPlatformAccount("youtube", id)}
+                    connectHref="/api/auth/youtube/connect"
+                    align="right"
+                  />
                   <a href="/api/auth/youtube/connect">
                     <Button variant="secondary" size="sm">
                       <Link2 className="h-4 w-4" />
                       <span>Add Channel</span>
                     </Button>
                   </a>
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    onClick={() => setDisconnectOtpOpen(true)}
-                  >
-                    <Unlink className="h-4 w-4" />
-                    <span>Disconnect</span>
-                  </Button>
+                  {data?.channelMongoId !== "all" ? (
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      onClick={() => setDisconnectOtpOpen(true)}
+                    >
+                      <Unlink className="h-4 w-4" />
+                      <span>Disconnect</span>
+                    </Button>
+                  ) : null}
                   {/* Per-Channel Settings Button — Strictly Last Action on Channel Card */}
                   {(() => {
                     const matched = channels.find(
@@ -1053,7 +1071,13 @@ function YouTubePageContent() {
         open={disconnectOtpOpen}
         onClose={() => setDisconnectOtpOpen(false)}
         action="disconnect_channel"
-        targetId={data?.channelMongoId || activeChannelId || "youtube"}
+        targetId={
+          data?.channelMongoId && data.channelMongoId !== "all"
+            ? data.channelMongoId
+            : selectedYouTubeId && selectedYouTubeId !== "all"
+              ? selectedYouTubeId
+              : "youtube"
+        }
         title="Disconnect YouTube Channel?"
         description="Verify 6-digit Email OTP to disconnect this channel and revoke any bound automation API keys."
         confirmLabel="Verify & Disconnect"

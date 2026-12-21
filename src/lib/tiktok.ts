@@ -1,4 +1,5 @@
 import { getAppUrl } from "@/lib/app-url";
+import { getServerEnv } from "@/lib/env";
 
 /**
  * TikTok OAuth v2 & Content Posting API helper.
@@ -9,15 +10,14 @@ export const TIKTOK_OAUTH_STATE_COOKIE = "agent_tt_oauth_state";
 
 const TIKTOK_AUTH_URI = "https://www.tiktok.com/v2/auth/authorize/";
 const TIKTOK_TOKEN_URI = "https://open.tiktokapis.com/v2/oauth/token/";
-const TIKTOK_USER_INFO_URI =
-  "https://open.tiktokapis.com/v2/user/info/?fields=open_id,union_id,avatar_url,display_name,username";
+const TIKTOK_USER_INFO_BASE = "https://open.tiktokapis.com/v2/user/info/";
 
 export const TIKTOK_SCOPES = ["user.info.basic", "video.upload", "video.publish"];
 
 export function getTikTokOAuthConfig(origin?: string) {
-  const clientKey = process.env.TIKTOK_CLIENT_KEY?.trim() || "";
-  const clientSecret = process.env.TIKTOK_CLIENT_SECRET?.trim() || "";
-  const envRedirect = process.env.TIKTOK_REDIRECT_URI?.trim() || "";
+  const clientKey = getServerEnv("TIKTOK_CLIENT_KEY");
+  const clientSecret = getServerEnv("TIKTOK_CLIENT_SECRET");
+  const envRedirect = getServerEnv("TIKTOK_REDIRECT_URI");
   const resolvedOrigin = origin?.trim() || getAppUrl();
   const redirectUri =
     envRedirect ||
@@ -94,32 +94,49 @@ export async function exchangeTikTokCode(
   return json;
 }
 
+/**
+ * Fetches TikTok user profile using `user.info.basic` safe fields first,
+ * falling back cleanly so missing `user.info.profile` scope never breaks sign-in.
+ */
 export async function fetchTikTokUserProfile(accessToken: string) {
-  const res = await fetch(TIKTOK_USER_INFO_URI, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-    cache: "no-store",
-  });
+  const fieldSets = [
+    "open_id,union_id,avatar_url,display_name,username",
+    "open_id,union_id,avatar_url,display_name",
+  ];
 
-  if (!res.ok) return null;
+  for (const fields of fieldSets) {
+    const res = await fetch(`${TIKTOK_USER_INFO_BASE}?fields=${encodeURIComponent(fields)}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+    });
+    if (!res.ok) continue;
 
-  const json = (await res.json().catch(() => ({}))) as {
-    data?: {
-      user?: {
-        open_id?: string;
-        display_name?: string;
-        username?: string;
-        avatar_url?: string;
+    const json = (await res.json().catch(() => ({}))) as {
+      data?: {
+        user?: {
+          open_id?: string;
+          display_name?: string;
+          username?: string;
+          avatar_url?: string;
+        };
       };
+      error?: { code?: string };
     };
-  };
 
-  const user = json.data?.user;
-  if (!user) return null;
+    const user = json.data?.user;
+    if (user && (user.open_id || user.display_name)) {
+      const displayName = user.display_name || "TikTok Creator";
+      const handle = user.username
+        ? `@${user.username.replace(/^@/, "")}`
+        : `@${displayName.toLowerCase().replace(/[^a-z0-9_]+/g, "") || "tiktok"}`;
+      return {
+        openId: user.open_id || "",
+        displayName,
+        handle,
+        avatarUrl: user.avatar_url || "",
+      };
+    }
+  }
 
-  return {
-    openId: user.open_id || "",
-    displayName: user.display_name || "TikTok Creator",
-    handle: user.username ? `@${user.username.replace(/^@/, "")}` : "@tiktok-creator",
-    avatarUrl: user.avatar_url || "",
-  };
+  return null;
 }
