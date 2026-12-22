@@ -7,6 +7,7 @@ import {
   fetchTikTokUserProfile,
   getTikTokOAuthConfig,
   TIKTOK_OAUTH_STATE_COOKIE,
+  TIKTOK_OAUTH_VERIFIER_COOKIE,
 } from "@/lib/tiktok";
 import { DEFAULT_CHANNEL_SETTINGS, PlatformAccount } from "@/models";
 
@@ -18,17 +19,26 @@ export async function GET(request: NextRequest) {
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
   const storedState = request.cookies.get(TIKTOK_OAUTH_STATE_COOKIE)?.value;
+  const codeVerifier = request.cookies.get(TIKTOK_OAUTH_VERIFIER_COOKIE)?.value;
 
   const redirectWith = (params: Record<string, string>) => {
     const dest = buildAppUrl("/dashboard/tiktok", request);
     for (const [k, v] of Object.entries(params)) {
       dest.searchParams.set(k, v);
     }
+    const secure = isSecureOrigin(request);
     const res = NextResponse.redirect(dest);
     res.cookies.set(TIKTOK_OAUTH_STATE_COOKIE, "", {
       httpOnly: true,
       sameSite: "lax",
-      secure: isSecureOrigin(request),
+      secure,
+      path: "/",
+      maxAge: 0,
+    });
+    res.cookies.set(TIKTOK_OAUTH_VERIFIER_COOKIE, "", {
+      httpOnly: true,
+      sameSite: "lax",
+      secure,
       path: "/",
       maxAge: 0,
     });
@@ -48,7 +58,7 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const tokens = await exchangeTikTokCode(code, origin);
+    const tokens = await exchangeTikTokCode(code, origin, codeVerifier);
     const profile = await fetchTikTokUserProfile(tokens.access_token);
 
     if (!isDatabaseConfigured()) {

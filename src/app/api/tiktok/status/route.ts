@@ -86,6 +86,8 @@ export async function GET(request: NextRequest) {
 
   return NextResponse.json({
     configured: cfg.configured,
+    keyMode: cfg.keyMode,
+    scopes: cfg.scopes,
     envCheck: cfg.envCheck,
     redirectUri: cfg.redirectUri,
     connected: accounts.length > 0,

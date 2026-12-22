@@ -3,8 +3,10 @@ import { buildAppUrl, getAppUrl, isSecureOrigin } from "@/lib/app-url";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import {
   buildTikTokAuthUrl,
+  generateTikTokPkce,
   getTikTokOAuthConfig,
   TIKTOK_OAUTH_STATE_COOKIE,
+  TIKTOK_OAUTH_VERIFIER_COOKIE,
 } from "@/lib/tiktok";
 
 export async function GET(request: NextRequest) {
@@ -26,13 +28,22 @@ export async function GET(request: NextRequest) {
   }
 
   const state = crypto.randomUUID();
-  const authUrl = buildTikTokAuthUrl(state, origin);
+  const { codeVerifier, codeChallenge } = generateTikTokPkce();
+  const authUrl = buildTikTokAuthUrl(state, origin, codeChallenge);
+  const secure = isSecureOrigin(request);
 
   const response = NextResponse.redirect(authUrl);
   response.cookies.set(TIKTOK_OAUTH_STATE_COOKIE, state, {
     httpOnly: true,
     sameSite: "lax",
-    secure: isSecureOrigin(request),
+    secure,
+    path: "/",
+    maxAge: 600,
+  });
+  response.cookies.set(TIKTOK_OAUTH_VERIFIER_COOKIE, codeVerifier, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure,
     path: "/",
     maxAge: 600,
   });

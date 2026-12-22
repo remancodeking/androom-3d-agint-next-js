@@ -44,6 +44,8 @@ type TikTokTab = "drafts" | "uploaded" | "queue" | "settings";
 
 interface TikTokStatusData {
   configured: boolean;
+  keyMode?: "sandbox" | "production" | "unknown";
+  scopes?: string[];
   envCheck: {
     clientKey: boolean;
     clientSecret: boolean;
@@ -200,11 +202,27 @@ function TikTokPageContent() {
               as Inbox drafts or Direct Posts.
             </p>
 
-            <div className="mt-4">
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
               <Badge variant={isConfigured ? "success" : "warning"}>
                 {isConfigured ? "Credentials Configured" : "API Keys Not Set"}
               </Badge>
+              {isConfigured && data?.keyMode === "sandbox" ? (
+                <Badge variant="info">Sandbox Key (sbaw…)</Badge>
+              ) : isConfigured && data?.keyMode === "production" ? (
+                <Badge variant="warning">Production Key (aw…)</Badge>
+              ) : null}
             </div>
+
+            {isConfigured && data?.keyMode === "production" ? (
+              <div className="mt-4 w-full rounded-lg border border-amber-300/70 bg-amber-50/90 px-3.5 py-2.5 text-left text-[11px] leading-relaxed text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+                <strong>Getting a TikTok <code>client_key</code> error?</strong> Production keys (
+                <code>aw…</code>) are blocked by TikTok until your app passes App Review. To connect
+                immediately, switch to <strong>Sandbox</strong> in TikTok Developer Portal, set your{" "}
+                <strong>Sandbox Client Key (<code>sbaw…</code>)</strong> &amp; Secret, add{" "}
+                <strong>Login Kit</strong> + your Callback URI, and add your TikTok account under{" "}
+                <strong>Target Users</strong>.
+              </div>
+            ) : null}
 
             <div className="mt-5">
               {isConfigured ? (
