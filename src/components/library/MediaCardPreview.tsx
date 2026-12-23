@@ -1,6 +1,6 @@
 "use client";
 
-import { Film, ImagePlus, Loader2, Play, Smartphone, Tv2 } from "lucide-react";
+import { Download, Film, ImagePlus, Loader2, Play, Smartphone, Tv2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Modal } from "@/components/ui";
 import { cn, formatDuration, isRtlText } from "@/lib/utils";
@@ -181,19 +181,36 @@ export function MediaPlayerModal({
 }: MediaPlayerModalProps) {
   const rtl = item ? isRtlText(item.title) : false;
   const [detectedFormat, setDetectedFormat] = useState<"short" | "long" | null>(null);
+  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     setDetectedFormat(null);
+    setDownloading(false);
   }, [item?.id]);
 
   const isShortFormat =
     detectedFormat !== null ? detectedFormat === "short" : item?.aspectRatio === "9:16";
   const formatBadgeLabel = isShortFormat ? "Shorts · 9:16" : "Long-form · 16:9";
 
+  const handleDownloadMp4 = () => {
+    if (!item) return;
+    setDownloading(true);
+    const link = document.createElement("a");
+    link.href = `/api/media/${encodeURIComponent(item.id)}/download`;
+    link.download = `${(item.title || "video").replace(/\.mp4$/i, "")}.mp4`;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => setDownloading(false), 1800);
+  };
+
   return (
     <Modal
       open={Boolean(item)}
       onClose={onClose}
+      closeOnBackdropClick={false}
+      closeOnEscape={false}
       title={item?.title || "Video Preview"}
       description={
         item
@@ -204,13 +221,29 @@ export function MediaPlayerModal({
       footer={
         item ? (
           <>
-            <Button variant="secondary" size="sm" onClick={onClose}>
-              Close
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={downloading}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleDownloadMp4();
+              }}
+            >
+              {downloading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
+              <span>{downloading ? "Downloading MP4..." : "Download Video"}</span>
             </Button>
             <Button
+              type="button"
               variant={isShortFormat ? "secondary" : "primary"}
               size="sm"
-              onClick={() => {
+              onClick={(e) => {
+                e.stopPropagation();
                 onClose();
                 onPublishVideo(item);
               }}
@@ -219,9 +252,11 @@ export function MediaPlayerModal({
               <span>Upload Video</span>
             </Button>
             <Button
+              type="button"
               variant={isShortFormat ? "primary" : "secondary"}
               size="sm"
-              onClick={() => {
+              onClick={(e) => {
+                e.stopPropagation();
                 onClose();
                 onPublishShort(item);
               }}

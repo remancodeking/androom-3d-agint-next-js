@@ -4,6 +4,7 @@ import {
   AlertCircle,
   CheckCircle2,
   CloudUpload,
+  Download,
   ExternalLink,
   Film,
   Loader2,
@@ -370,6 +371,14 @@ export default function MediaLibraryPage() {
                             <ExternalLink className="h-3.5 w-3.5" />
                           </a>
                         ) : null}
+                        <a
+                          href={`/api/media/${encodeURIComponent(item.id)}/download`}
+                          download={`${(item.title || "video").replace(/\.mp4$/i, "")}.mp4`}
+                          title="Download MP4"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                        </a>
                         <Button
                           variant="ghost"
                           size="icon"
