@@ -21,6 +21,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { useChannelContext } from "@/components/channels/ChannelContext";
 import { PlatformAccountSelector } from "@/components/channels/PlatformAccountSelector";
 import { OtpConfirmModal } from "@/components/security/OtpConfirmModal";
+import { TabDataActions } from "@/components/shared/TabDataActions";
 import {
   Badge,
   Button,
@@ -145,6 +146,24 @@ function TikTokPageContent() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <TabDataActions
+            tabKey="tiktok"
+            tabLabel="TikTok"
+            getExportData={() => ({
+              connected: isConnected,
+              configured: isConfigured,
+              keyMode: data?.keyMode ?? "unknown",
+              activeSubTab: tab,
+              account: data?.account ?? null,
+              counts: {
+                drafts: draftVideos.length,
+                uploaded: uploadedVideos.length,
+                queued: queuedVideos.length,
+              },
+              videos,
+            })}
+            disabled={loading}
+          />
           <PlatformAccountSelector
             platform="tiktok"
             selectedId={selectedTikTokId}
@@ -422,45 +441,76 @@ function TikTokPageContent() {
               return (
                 <Card>
                   <CardContent className="p-0">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Video</TableHead>
-                          <TableHead>Duration</TableHead>
-                          <TableHead>Status</TableHead>
-                          <TableHead className="text-right">Updated</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {rows.map((v) => {
-                          const rtl = isRtlText(v.title);
-                          return (
-                            <TableRow key={v.id}>
-                              <TableCell>
-                                <p
-                                  dir={rtl ? "rtl" : "ltr"}
-                                  className={cn(
-                                    "max-w-xs truncate text-sm font-medium text-zinc-900 dark:text-zinc-100",
-                                    rtl && "font-urdu text-right",
-                                  )}
-                                >
-                                  {v.title}
-                                </p>
-                              </TableCell>
-                              <TableCell className="text-xs">{formatDuration(v.durationSec)}</TableCell>
-                              <TableCell>
+                    <div className="divide-y divide-zinc-100 md:hidden dark:divide-zinc-800/80">
+                      {rows.map((v) => {
+                        const rtl = isRtlText(v.title);
+                        return (
+                          <div key={v.id} className="space-y-1.5 p-3.5">
+                            <p
+                              dir={rtl ? "rtl" : "ltr"}
+                              className={cn(
+                                "line-clamp-2 text-sm font-medium text-zinc-900 dark:text-zinc-100",
+                                rtl && "font-urdu text-right",
+                              )}
+                            >
+                              {v.title}
+                            </p>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
+                              <div className="flex items-center gap-2">
                                 <Badge variant={v.status === "uploaded" ? "success" : "neutral"}>
                                   {v.status}
                                 </Badge>
-                              </TableCell>
-                              <TableCell className="text-right text-xs text-zinc-500">
-                                {formatShortDate(v.updatedAt)}
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
+                                <span>{formatDuration(v.durationSec)}</span>
+                              </div>
+                              <span>{formatShortDate(v.updatedAt)}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="hidden md:block">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Video</TableHead>
+                            <TableHead>Duration</TableHead>
+                            <TableHead>Status</TableHead>
+                            <TableHead className="text-right">Updated</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {rows.map((v) => {
+                            const rtl = isRtlText(v.title);
+                            return (
+                              <TableRow key={v.id}>
+                                <TableCell>
+                                  <p
+                                    dir={rtl ? "rtl" : "ltr"}
+                                    className={cn(
+                                      "max-w-xs truncate text-sm font-medium text-zinc-900 dark:text-zinc-100",
+                                      rtl && "font-urdu text-right",
+                                    )}
+                                  >
+                                    {v.title}
+                                  </p>
+                                </TableCell>
+                                <TableCell className="text-xs">
+                                  {formatDuration(v.durationSec)}
+                                </TableCell>
+                                <TableCell>
+                                  <Badge variant={v.status === "uploaded" ? "success" : "neutral"}>
+                                    {v.status}
+                                  </Badge>
+                                </TableCell>
+                                <TableCell className="text-right text-xs text-zinc-500">
+                                  {formatShortDate(v.updatedAt)}
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
                   </CardContent>
                 </Card>
               );

@@ -3,6 +3,7 @@
 import { Activity, KeyRound, Loader2, RefreshCw, Shield, User as UserIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useChannelContext } from "@/components/channels/ChannelContext";
+import { TabDataActions } from "@/components/shared/TabDataActions";
 import {
   Badge,
   Button,
@@ -67,7 +68,7 @@ export function ActivityLogsPanel() {
   return (
     <div className="space-y-4">
       <Card>
-        <CardContent className="flex flex-col gap-3 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+        <CardContent className="flex flex-col gap-3 p-3.5 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-2">
             <select
               aria-label="Filter by channel"
@@ -109,10 +110,22 @@ export function ActivityLogsPanel() {
             </select>
           </div>
 
-          <Button variant="secondary" size="sm" onClick={() => void loadLogs()} disabled={loading}>
-            <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-            <span>Refresh</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <TabDataActions
+              tabKey="logs"
+              tabLabel="Activity & Scheduling Logs"
+              getExportData={() => ({
+                filters: { channelFilter, statusFilter, sourceFilter },
+                totalLogs: logs.length,
+                logs,
+              })}
+              disabled={loading}
+            />
+            <Button variant="secondary" size="sm" onClick={() => void loadLogs()} disabled={loading}>
+              <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
+              <span>Refresh</span>
+            </Button>
+          </div>
         </CardContent>
       </Card>
 
@@ -132,76 +145,132 @@ export function ActivityLogsPanel() {
       ) : (
         <Card>
           <CardContent className="p-0">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Actor &amp; Action</TableHead>
-                  <TableHead>Video &amp; Channel</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="hidden md:table-cell">Details</TableHead>
-                  <TableHead className="text-right">Timestamp</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {logs.map((row) => (
-                  <TableRow key={row.id}>
-                    <TableCell>
-                      <div className="flex items-center gap-2">
-                        {row.source === "api_key" ? (
-                          <KeyRound className="h-3.5 w-3.5 shrink-0 text-sky-500" />
-                        ) : row.source === "system" ? (
-                          <Shield className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                        ) : (
-                          <UserIcon className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                        )}
-                        <div>
-                          <p className="text-xs font-semibold capitalize text-zinc-900 dark:text-zinc-100">
-                            {row.action.replace("_", " ")}
-                          </p>
-                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                            {row.source === "api_key"
-                              ? `API Key: ${row.apiKeyName || "Automation"}`
-                              : row.source === "system"
-                                ? "System Queue"
-                                : "Dashboard"}
-                          </p>
-                        </div>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <p className="max-w-[200px] truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                        {row.videoTitle || "—"}
-                      </p>
-                      <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                        {row.channelName || row.platform}
-                      </p>
-                    </TableCell>
-                    <TableCell>
-                      <Badge
-                        variant={
-                          row.status === "success"
-                            ? "success"
-                            : row.status === "failed"
-                              ? "danger"
-                              : row.status === "dry_run"
-                                ? "info"
-                                : "warning"
-                        }
-                        className="capitalize"
-                      >
-                        {row.status.replace("_", " ")}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="hidden max-w-xs truncate text-xs text-zinc-600 dark:text-zinc-400 md:table-cell">
-                      {row.reason || "—"}
-                    </TableCell>
-                    <TableCell className="text-right text-xs text-zinc-500">
-                      {formatShortDate(row.createdAt)}
-                    </TableCell>
+            {/* Mobile Responsive Cards (100% Desktop Parity including Details/Reason) */}
+            <div className="divide-y divide-zinc-100 md:hidden dark:divide-zinc-800/80">
+              {logs.map((row) => (
+                <div key={row.id} className="space-y-1.5 p-3.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {row.source === "api_key" ? (
+                        <KeyRound className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                      ) : row.source === "system" ? (
+                        <Shield className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                      ) : (
+                        <UserIcon className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                      )}
+                      <span className="truncate text-xs font-semibold capitalize text-zinc-900 dark:text-zinc-100">
+                        {row.action.replace("_", " ")}
+                      </span>
+                    </div>
+                    <Badge
+                      variant={
+                        row.status === "success"
+                          ? "success"
+                          : row.status === "failed"
+                            ? "danger"
+                            : row.status === "dry_run"
+                              ? "info"
+                              : "warning"
+                      }
+                      className="shrink-0 capitalize"
+                    >
+                      {row.status.replace("_", " ")}
+                    </Badge>
+                  </div>
+                  <p className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                    {row.videoTitle || "—"}
+                  </p>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    {row.channelName || row.platform} ·{" "}
+                    {row.source === "api_key"
+                      ? `API Key: ${row.apiKeyName || "Automation"}`
+                      : row.source === "system"
+                        ? "System Queue"
+                        : "Dashboard"}{" "}
+                    · {formatShortDate(row.createdAt)}
+                  </p>
+                  {row.reason ? (
+                    <p className="rounded bg-zinc-50 px-2 py-1 text-[11px] leading-relaxed text-zinc-600 dark:bg-zinc-900/70 dark:text-zinc-300">
+                      {row.reason}
+                    </p>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Actor &amp; Action</TableHead>
+                    <TableHead>Video &amp; Channel</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Details</TableHead>
+                    <TableHead className="text-right">Timestamp</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {logs.map((row) => (
+                    <TableRow key={row.id}>
+                      <TableCell>
+                        <div className="flex items-center gap-2">
+                          {row.source === "api_key" ? (
+                            <KeyRound className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                          ) : row.source === "system" ? (
+                            <Shield className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                          ) : (
+                            <UserIcon className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                          )}
+                          <div>
+                            <p className="text-xs font-semibold capitalize text-zinc-900 dark:text-zinc-100">
+                              {row.action.replace("_", " ")}
+                            </p>
+                            <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                              {row.source === "api_key"
+                                ? `API Key: ${row.apiKeyName || "Automation"}`
+                                : row.source === "system"
+                                  ? "System Queue"
+                                  : "Dashboard"}
+                            </p>
+                          </div>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <p className="max-w-[220px] truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                          {row.videoTitle || "—"}
+                        </p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {row.channelName || row.platform}
+                        </p>
+                      </TableCell>
+                      <TableCell>
+                        <Badge
+                          variant={
+                            row.status === "success"
+                              ? "success"
+                              : row.status === "failed"
+                                ? "danger"
+                                : row.status === "dry_run"
+                                  ? "info"
+                                  : "warning"
+                          }
+                          className="capitalize"
+                        >
+                          {row.status.replace("_", " ")}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="max-w-xs truncate text-xs text-zinc-600 dark:text-zinc-400">
+                        {row.reason || "—"}
+                      </TableCell>
+                      <TableCell className="text-right text-xs text-zinc-500">
+                        {formatShortDate(row.createdAt)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
           </CardContent>
         </Card>
       )}

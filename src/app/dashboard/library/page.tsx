@@ -34,6 +34,7 @@ import {
 import type { MediaCounts, MediaLibraryItem } from "@/components/library/types";
 import { UploadMediaModal } from "@/components/library/UploadMediaModal";
 import { OtpConfirmModal } from "@/components/security/OtpConfirmModal";
+import { TabDataActions } from "@/components/shared/TabDataActions";
 import {
   Badge,
   type BadgeVariant,
@@ -215,10 +216,34 @@ export default function MediaLibraryPage() {
             Media Library
           </h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Cloudinary master videos with hover/click preview, attached thumbnails, and YouTube Shorts & Video sync.
+            Cloudinary master videos with hover/click preview, attached thumbnails, and YouTube Shorts &amp; Video sync.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <TabDataActions
+            tabKey="media"
+            tabLabel="Media Library"
+            getExportData={() => ({
+              cloudinaryReady,
+              filters: { platformTab, statusFilter, langFilter, search },
+              counts,
+              items: items.map((it) => ({
+                id: it.id,
+                title: it.title,
+                language: it.language,
+                folder: it.folder,
+                aspectRatio: it.aspectRatio,
+                durationSec: it.durationSec,
+                youtubeStatus: it.platformStatus.youtube.status,
+                youtubeScheduledFor: it.platformStatus.youtube.scheduledFor || null,
+                tiktokStatus: it.platformStatus.tiktok.status,
+                facebookStatus: it.platformStatus.facebook.status,
+                createdAt: it.createdAt,
+              })),
+            })}
+            onNotice={(msg) => pushToast("success", msg)}
+            disabled={loading}
+          />
           <Badge variant={cloudinaryReady ? "success" : "warning"}>
             {cloudinaryReady ? "Cloudinary Connected" : "Cloudinary Keys Missing"}
           </Badge>

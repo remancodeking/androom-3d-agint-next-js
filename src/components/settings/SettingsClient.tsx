@@ -20,6 +20,7 @@ import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
 import { ActivityLogsPanel } from "@/components/logs/ActivityLogsPanel";
 import { OtpConfirmModal } from "@/components/security/OtpConfirmModal";
+import { TabDataActions } from "@/components/shared/TabDataActions";
 import {
   Badge,
   Button,
@@ -104,14 +105,35 @@ export function SettingsClient({ user, envStatuses }: SettingsClientProps) {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-lg font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-          Settings, API Access &amp; Security
-        </h2>
-        <p className="text-xs text-zinc-500 dark:text-zinc-400">
-          Manage profile security, 6-digit Resend OTP, channel-bound automation API keys, logs, and
-          server environment readiness.
-        </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+            Settings, API Access &amp; Security
+          </h2>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            Manage profile security, 6-digit Resend OTP, channel-bound automation API keys, logs, and
+            server environment readiness.
+          </p>
+        </div>
+        <TabDataActions
+          tabKey="settings"
+          tabLabel="Settings & Environment"
+          getExportData={() => ({
+            activeSubTab: tab,
+            user: {
+              name: user.name,
+              role: user.role,
+              emailVerified,
+            },
+            theme: activeTheme,
+            services: envStatuses.map((s) => ({
+              id: s.id,
+              name: s.name,
+              configured: s.configured,
+              optional: Boolean(s.optional),
+            })),
+          })}
+        />
       </div>
 
       <Tabs<SettingsMainTab>

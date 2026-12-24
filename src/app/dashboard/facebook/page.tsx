@@ -40,6 +40,7 @@ import {
 import { useChannelContext } from "@/components/channels/ChannelContext";
 import { PlatformAccountSelector } from "@/components/channels/PlatformAccountSelector";
 import { OtpConfirmModal } from "@/components/security/OtpConfirmModal";
+import { TabDataActions } from "@/components/shared/TabDataActions";
 import {
   Badge,
   Button,
@@ -287,105 +288,196 @@ function FacebookPageContent() {
     return (
       <Card>
         <CardContent className="p-0">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Video / Reel</TableHead>
-                <TableHead>Format</TableHead>
-                <TableHead>Views</TableHead>
-                <TableHead>Likes</TableHead>
-                <TableHead>Comments</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead className="text-right">Published</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((v) => {
-                const rtl = isRtlText(v.title);
-                return (
-                  <TableRow key={v.id}>
-                    <TableCell>
-                      <div className="flex items-center gap-3">
-                        {v.thumbnailUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={v.thumbnailUrl}
-                            alt={v.title}
-                            referrerPolicy="no-referrer"
-                            className="h-11 w-16 shrink-0 rounded-md border border-zinc-200 object-cover dark:border-zinc-800"
-                          />
-                        ) : (
-                          <span className="flex h-11 w-16 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-zinc-100 text-zinc-400 dark:border-zinc-800 dark:bg-zinc-900">
-                            <PlayCircle className="h-4 w-4" />
-                          </span>
+          {/* Mobile Responsive Cards (100% Desktop Parity) */}
+          <div className="divide-y divide-zinc-100 md:hidden dark:divide-zinc-800/80">
+            {rows.map((v) => {
+              const rtl = isRtlText(v.title);
+              return (
+                <div key={v.id} className="space-y-2.5 p-3.5">
+                  <div className="flex items-start gap-3">
+                    {v.thumbnailUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={v.thumbnailUrl}
+                        alt={v.title}
+                        referrerPolicy="no-referrer"
+                        className="h-14 w-20 shrink-0 rounded-md border border-zinc-200 object-cover dark:border-zinc-800"
+                      />
+                    ) : (
+                      <span className="flex h-14 w-20 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-zinc-100 text-zinc-400 dark:border-zinc-800 dark:bg-zinc-900">
+                        <PlayCircle className="h-4 w-4" />
+                      </span>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <a
+                        href={v.permalinkUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        dir={rtl ? "rtl" : "ltr"}
+                        className={cn(
+                          "line-clamp-2 text-sm font-medium leading-snug text-zinc-900 hover:underline dark:text-zinc-100",
+                          rtl && "font-urdu text-right",
                         )}
-                        <div className="min-w-0">
-                          <a
-                            href={v.permalinkUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            dir={rtl ? "rtl" : "ltr"}
-                            className={cn(
-                              "block max-w-xs truncate text-sm font-medium text-zinc-900 hover:underline dark:text-zinc-100",
-                              rtl && "font-urdu text-right",
-                            )}
-                          >
-                            {v.title}
-                          </a>
-                          <div className="mt-0.5 flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
-                            <span>{formatDuration(v.durationSec)}</span>
-                            {v.pageName && data?.selectedMode === "all" ? (
-                              <span>· {v.pageName}</span>
-                            ) : null}
+                      >
+                        {v.title}
+                      </a>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <Badge variant={v.isReel ? "info" : "neutral"}>
+                          {v.isReel ? "Reel 9:16" : "Video"}
+                        </Badge>
+                        <Badge
+                          variant={
+                            v.status === "published"
+                              ? "success"
+                              : v.status === "scheduled"
+                                ? "info"
+                                : "warning"
+                          }
+                          className="capitalize"
+                        >
+                          {v.status}
+                        </Badge>
+                        <span className="text-[11px] text-zinc-500">
+                          {formatDuration(v.durationSec)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-zinc-50/80 px-2.5 py-2 text-xs dark:bg-zinc-900/60">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="inline-flex items-center gap-1 font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+                        <Eye className="h-3.5 w-3.5 text-zinc-400" />
+                        {v.viewCount.toLocaleString()}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-mono text-zinc-600 dark:text-zinc-300">
+                        <Heart className="h-3.5 w-3.5 text-zinc-400" />
+                        {v.likeCount.toLocaleString()}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-mono text-zinc-600 dark:text-zinc-300">
+                        <MessageCircle className="h-3.5 w-3.5 text-zinc-400" />
+                        {v.commentCount.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px] text-zinc-500">
+                      <span>{formatShortDate(v.scheduledFor || v.publishedAt)}</span>
+                      <a
+                        href={v.permalinkUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-0.5 text-blue-600 hover:underline dark:text-blue-400"
+                      >
+                        <span>Open</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden md:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Video / Reel</TableHead>
+                  <TableHead>Format</TableHead>
+                  <TableHead>Views</TableHead>
+                  <TableHead>Likes</TableHead>
+                  <TableHead>Comments</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="text-right">Published</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((v) => {
+                  const rtl = isRtlText(v.title);
+                  return (
+                    <TableRow key={v.id}>
+                      <TableCell>
+                        <div className="flex items-center gap-3">
+                          {v.thumbnailUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={v.thumbnailUrl}
+                              alt={v.title}
+                              referrerPolicy="no-referrer"
+                              className="h-11 w-16 shrink-0 rounded-md border border-zinc-200 object-cover dark:border-zinc-800"
+                            />
+                          ) : (
+                            <span className="flex h-11 w-16 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-zinc-100 text-zinc-400 dark:border-zinc-800 dark:bg-zinc-900">
+                              <PlayCircle className="h-4 w-4" />
+                            </span>
+                          )}
+                          <div className="min-w-0">
                             <a
                               href={v.permalinkUrl}
                               target="_blank"
                               rel="noreferrer"
-                              className="inline-flex items-center gap-0.5 text-blue-600 hover:underline dark:text-blue-400"
+                              dir={rtl ? "rtl" : "ltr"}
+                              className={cn(
+                                "block max-w-xs truncate text-sm font-medium text-zinc-900 hover:underline dark:text-zinc-100",
+                                rtl && "font-urdu text-right",
+                              )}
                             >
-                              <span>Open</span>
-                              <ExternalLink className="h-3 w-3" />
+                              {v.title}
                             </a>
+                            <div className="mt-0.5 flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                              <span>{formatDuration(v.durationSec)}</span>
+                              {v.pageName && data?.selectedMode === "all" ? (
+                                <span>· {v.pageName}</span>
+                              ) : null}
+                              <a
+                                href={v.permalinkUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-0.5 text-blue-600 hover:underline dark:text-blue-400"
+                              >
+                                <span>Open</span>
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant={v.isReel ? "info" : "neutral"}>
-                        {v.isReel ? "Reel 9:16" : "Video"}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs font-medium">
-                      {v.viewCount.toLocaleString()}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {v.likeCount.toLocaleString()}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {v.commentCount.toLocaleString()}
-                    </TableCell>
-                    <TableCell>
-                      <Badge
-                        variant={
-                          v.status === "published"
-                            ? "success"
-                            : v.status === "scheduled"
-                              ? "info"
-                              : "warning"
-                        }
-                        className="capitalize"
-                      >
-                        {v.status}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-right text-xs text-zinc-500">
-                      {formatShortDate(v.scheduledFor || v.publishedAt)}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={v.isReel ? "info" : "neutral"}>
+                          {v.isReel ? "Reel 9:16" : "Video"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="font-mono text-xs font-medium">
+                        {v.viewCount.toLocaleString()}
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">
+                        {v.likeCount.toLocaleString()}
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">
+                        {v.commentCount.toLocaleString()}
+                      </TableCell>
+                      <TableCell>
+                        <Badge
+                          variant={
+                            v.status === "published"
+                              ? "success"
+                              : v.status === "scheduled"
+                                ? "info"
+                                : "warning"
+                          }
+                          className="capitalize"
+                        >
+                          {v.status}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-right text-xs text-zinc-500">
+                        {formatShortDate(v.scheduledFor || v.publishedAt)}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
         </CardContent>
       </Card>
     );
@@ -411,6 +503,22 @@ function FacebookPageContent() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <TabDataActions
+            tabKey="facebook"
+            tabLabel="Facebook"
+            getExportData={() => ({
+              connected: isConnected,
+              activeSubTab: tab,
+              account: data?.account ?? null,
+              analytics: analytics ?? null,
+              reelsCount: reels.length,
+              videosCount: standardVideos.length,
+              scheduledCount: scheduledLive.length,
+              videos: liveVideos,
+              libraryQueue: libraryVideos,
+            })}
+            disabled={loading}
+          />
           <PlatformAccountSelector
             platform="facebook"
             selectedId={selectedFacebookId}
@@ -1006,53 +1114,87 @@ function FacebookPageContent() {
                       />
                     </div>
                   ) : (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Title</TableHead>
-                          <TableHead>Format</TableHead>
-                          <TableHead>Duration</TableHead>
-                          <TableHead>Status</TableHead>
-                          <TableHead className="text-right">Updated</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
+                    <>
+                      <div className="divide-y divide-zinc-100 md:hidden dark:divide-zinc-800/80">
                         {libraryVideos.map((v) => {
                           const rtl = isRtlText(v.title);
                           return (
-                            <TableRow key={v.id}>
-                              <TableCell>
-                                <p
-                                  dir={rtl ? "rtl" : "ltr"}
-                                  className={cn(
-                                    "max-w-xs truncate text-sm font-medium text-zinc-900 dark:text-zinc-100",
-                                    rtl && "font-urdu text-right",
-                                  )}
-                                >
-                                  {v.title}
-                                </p>
-                              </TableCell>
-                              <TableCell>
-                                <Badge variant={v.aspectRatio === "9:16" ? "info" : "neutral"}>
-                                  {v.aspectRatio}
-                                </Badge>
-                              </TableCell>
-                              <TableCell className="text-xs">
-                                {formatDuration(v.durationSec)}
-                              </TableCell>
-                              <TableCell>
-                                <Badge variant={v.status === "uploaded" ? "success" : "neutral"}>
-                                  {v.status}
-                                </Badge>
-                              </TableCell>
-                              <TableCell className="text-right text-xs text-zinc-500">
-                                {formatShortDate(v.updatedAt)}
-                              </TableCell>
-                            </TableRow>
+                            <div key={v.id} className="space-y-1.5 p-3.5">
+                              <p
+                                dir={rtl ? "rtl" : "ltr"}
+                                className={cn(
+                                  "line-clamp-2 text-sm font-medium text-zinc-900 dark:text-zinc-100",
+                                  rtl && "font-urdu text-right",
+                                )}
+                              >
+                                {v.title}
+                              </p>
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
+                                <div className="flex items-center gap-1.5">
+                                  <Badge variant={v.aspectRatio === "9:16" ? "info" : "neutral"}>
+                                    {v.aspectRatio}
+                                  </Badge>
+                                  <Badge variant={v.status === "uploaded" ? "success" : "neutral"}>
+                                    {v.status}
+                                  </Badge>
+                                  <span>{formatDuration(v.durationSec)}</span>
+                                </div>
+                                <span>{formatShortDate(v.updatedAt)}</span>
+                              </div>
+                            </div>
                           );
                         })}
-                      </TableBody>
-                    </Table>
+                      </div>
+                      <div className="hidden md:block">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Title</TableHead>
+                              <TableHead>Format</TableHead>
+                              <TableHead>Duration</TableHead>
+                              <TableHead>Status</TableHead>
+                              <TableHead className="text-right">Updated</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {libraryVideos.map((v) => {
+                              const rtl = isRtlText(v.title);
+                              return (
+                                <TableRow key={v.id}>
+                                  <TableCell>
+                                    <p
+                                      dir={rtl ? "rtl" : "ltr"}
+                                      className={cn(
+                                        "max-w-xs truncate text-sm font-medium text-zinc-900 dark:text-zinc-100",
+                                        rtl && "font-urdu text-right",
+                                      )}
+                                    >
+                                      {v.title}
+                                    </p>
+                                  </TableCell>
+                                  <TableCell>
+                                    <Badge variant={v.aspectRatio === "9:16" ? "info" : "neutral"}>
+                                      {v.aspectRatio}
+                                    </Badge>
+                                  </TableCell>
+                                  <TableCell className="text-xs">
+                                    {formatDuration(v.durationSec)}
+                                  </TableCell>
+                                  <TableCell>
+                                    <Badge variant={v.status === "uploaded" ? "success" : "neutral"}>
+                                      {v.status}
+                                    </Badge>
+                                  </TableCell>
+                                  <TableCell className="text-right text-xs text-zinc-500">
+                                    {formatShortDate(v.updatedAt)}
+                                  </TableCell>
+                                </TableRow>
+                              );
+                            })}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    </>
                   )}
                 </CardContent>
               </Card>
