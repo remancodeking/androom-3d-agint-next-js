@@ -45,6 +45,8 @@ function buildIntegrationBundle(options: {
 
   const routes = [
     `POST ${base}/api/v1/upload`,
+    `POST ${base}/api/v1/public-videos`,
+    `GET  ${base}/api/v1/public-videos`,
     `POST ${base}/api/v1/publish`,
     `GET  ${base}/api/v1/jobs/:job_id`,
     `GET  ${base}/api/v1/channels`,
@@ -52,6 +54,7 @@ function buildIntegrationBundle(options: {
   ];
 
   const bucketName = r2Storage.getConfigSummary().bucketName;
+  const hasVidbrixPublic = options.scopes.includes("vidbrix:publish");
   const aiPrompt = `Use ${SITE_CONFIG.name} Studio API (see upload.api.md and .api) bound strictly to ${options.platform} destination "${options.channelName}" (language: ${options.language}, ${explicitField}: "${targetVal}", studio_channel_id: "${options.channelId}").
 Base URL: ${base}
 API Key: ${options.rawKey}
@@ -59,9 +62,13 @@ Allowed Scopes: ${options.scopes.join(", ")}
 
 Workflow:
 1. Grab the latest rendered output MP4 from the matching ${options.language.toUpperCase()} Remotion engine.
-2. Call POST ${base}/api/v1/upload with platform="${options.platform}", ${explicitField}="${targetVal}", and idempotency_key to upload once to Cloudflare R2 (bucket: ${bucketName}).
-3. If asked to publish to ${options.platform}, call POST ${base}/api/v1/publish with platform="${options.platform}", ${explicitField}="${targetVal}", target_id="${targetVal}", asset_id="<ASSET_ID>", and schedule_mode="next_slot" (or "immediate") so channel presets, description footer, hashtags, and ai_generated_label apply automatically.
-4. Poll GET ${base}/api/v1/jobs/<job_id> until completed and report the live URL.`;
+2. Call POST ${base}/api/v1/upload with platform="${options.platform}", ${explicitField}="${targetVal}", and idempotency_key to upload once to Cloudflare R2 (bucket: ${bucketName}).${
+    hasVidbrixPublic
+      ? `\n3. To publish publicly on ${SITE_CONFIG.name} (${SITE_CONFIG.domain}) with a full HTML article, call POST ${base}/api/v1/public-videos (multipart with \`file\`, \`title\`, \`article_html\`, \`video_type\`, \`vidbrix_handle\` or \`vidbrix_channel_id\`, \`status="published"\` — or JSON with \`asset_id\` / \`r2_video_key\`).`
+      : ""
+  }
+${hasVidbrixPublic ? "4" : "3"}. If asked to publish to ${options.platform}, call POST ${base}/api/v1/publish with platform="${options.platform}", ${explicitField}="${targetVal}", target_id="${targetVal}", asset_id="<ASSET_ID>", and schedule_mode="next_slot" (or "immediate") so channel presets, description footer, hashtags, and ai_generated_label apply automatically.
+${hasVidbrixPublic ? "5" : "4"}. Poll GET ${base}/api/v1/jobs/<job_id> until completed and report the live URL.`;
 
   return { baseUrl: base, envSnippet, routes, aiPrompt };
 }

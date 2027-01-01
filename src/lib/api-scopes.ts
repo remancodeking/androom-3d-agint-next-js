@@ -4,6 +4,7 @@
  */
 export const API_KEY_SCOPES = [
   "r2:upload",
+  "vidbrix:publish",
   "youtube:publish",
   "tiktok:publish",
   "facebook:publish",

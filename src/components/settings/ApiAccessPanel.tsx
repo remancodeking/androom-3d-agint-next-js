@@ -40,6 +40,10 @@ const SCOPE_LABELS: Record<ApiKeyScope, { label: string; desc: string }> = {
     label: "r2:upload",
     desc: "Upload rendered MP4s & thumbnails to Cloudflare R2 storage",
   },
+  "vidbrix:publish": {
+    label: "vidbrix:publish",
+    desc: `Upload & publish ${SITE_CONFIG.name} Public Videos/Shorts with HTML articles`,
+  },
   "youtube:publish": { label: "youtube:publish", desc: "Publish videos/Shorts to bound YouTube channel" },
   "tiktok:publish": { label: "tiktok:publish", desc: "Publish/draft videos to bound TikTok channel" },
   "facebook:publish": { label: "facebook:publish", desc: "Publish Reels/Videos to bound Facebook Page" },
@@ -106,6 +110,7 @@ export function ApiAccessPanel({
   const [customExpiresAt, setCustomExpiresAt] = useState("");
   const [scopes, setScopes] = useState<ApiKeyScope[]>([
     "r2:upload",
+    "vidbrix:publish",
     "youtube:publish",
     "schedule:manage",
     "analytics:read",
@@ -760,9 +765,43 @@ Content-Type: application/json
 
           {/* Live Vidbrix & Cloudflare R2 API Reference */}
           <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/70">
-            <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-              <Database className="h-3.5 w-3.5 text-zinc-500" />
-              <span>{SITE_CONFIG.name} &amp; Cloudflare R2 API Endpoints</span>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                <Database className="h-3.5 w-3.5 text-zinc-500" />
+                <span>{SITE_CONFIG.name} Public Video &amp; Cloudflare R2 API Endpoints</span>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  const firstVb = vidbrixChannels[0];
+                  const samplePublic = JSON.stringify(
+                    {
+                      vidbrix_handle: firstVb?.handle || "androon-3d",
+                      vidbrix_channel_id: firstVb?.id || "<VIDBRIX_CHANNEL_ID>",
+                      title: "How Undersea Fiber-Optic Cables Power the Global Internet",
+                      video_type: "short",
+                      status: "published",
+                      r2_video_key: "channels/androon-3d/shorts/undersea-cables.mp4",
+                      article_html:
+                        "<h2>Inside Deep-Sea Fiber Cables</h2><p>Over 98% of international internet traffic travels through cables thinner than a garden hose resting miles beneath the ocean.</p>",
+                    },
+                    null,
+                    2,
+                  );
+                  void copyText("public-video-payload", samplePublic);
+                }}
+              >
+                {copiedField === "public-video-payload" ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {copiedField === "public-video-payload" ? "Copied!" : "Copy Public Video JSON"}
+                </span>
+              </Button>
             </div>
             <div className="grid grid-cols-1 gap-2 text-[11px] font-mono text-zinc-700 dark:text-zinc-300 md:grid-cols-2">
               <div className="rounded-md border border-zinc-200 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900">
@@ -770,10 +809,10 @@ Content-Type: application/json
                   Automation &amp; Cloudflare R2 ({r2BucketName})
                 </p>
                 <p>POST /api/v1/upload (scope: r2:upload)</p>
+                <p>POST /api/v1/public-videos (scope: vidbrix:publish)</p>
+                <p>GET  /api/v1/public-videos (scope: vidbrix:publish)</p>
                 <p>POST /api/v1/publish</p>
-                <p>GET  /api/v1/channels · /api/v1/analytics</p>
-                <p>GET  /api/media/r2-file?key=... (HTTP 206)</p>
-                <p>GET  /api/public/media?key=... (HTTP 206)</p>
+                <p>GET  /api/media/r2-file?key=... · /api/public/media?key=...</p>
               </div>
               <div className="rounded-md border border-zinc-200 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900">
                 <p className="mb-1 font-sans text-[11px] font-semibold text-zinc-900 dark:text-zinc-100">
@@ -790,6 +829,18 @@ Content-Type: application/json
                 ) : null}
               </div>
             </div>
+            <pre className="mt-2.5 overflow-x-auto rounded-md border border-zinc-200 bg-white p-3 font-mono text-[11px] text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">
+{`POST ${appUrl || "https://vidbrix.com"}/api/v1/public-videos
+Authorization: Bearer <API_KEY>   # requires scope: vidbrix:publish
+Content-Type: multipart/form-data (or application/json)
+
+# Fields:
+# - file (MP4) OR asset_id / r2_video_key
+# - thumbnail (JPG/PNG, optional)
+# - title, article_html (required when status="published", XSS-sanitized)
+# - vidbrix_handle="${vidbrixChannels[0]?.handle || "androon-3d"}" (or vidbrix_channel_id)
+# - video_type="video" | "short", status="published" | "draft" | "unlisted"`}
+            </pre>
           </div>
         </CardContent>
       </Card>
