@@ -147,21 +147,15 @@ export function AdminSearchConsoleClient({ initialConfig }: { initialConfig: Gsc
   const [inspecting, setInspecting] = useState(false);
   const [inspectResult, setInspectResult] = useState<InspectResult | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
-  const [oauthCallbackDisplay, setOauthCallbackDisplay] = useState(
-    "/api/admin/search-console/oauth/callback",
-  );
 
   const showNotice = useCallback((type: "success" | "error", text: string) => {
     setNotice({ type, text });
     setTimeout(() => setNotice(null), 6000);
   }, []);
 
-  // Resolve callback URL client-side after hydration + check OAuth callback query params
+  // Check OAuth callback query params
   useEffect(() => {
     if (typeof window === "undefined") return;
-    setOauthCallbackDisplay(
-      `${window.location.origin}/api/admin/search-console/oauth/callback`,
-    );
     const sp = new URLSearchParams(window.location.search);
     const err = sp.get("gsc_error");
     const ok = sp.get("gsc_connected");
@@ -503,7 +497,7 @@ export function AdminSearchConsoleClient({ initialConfig }: { initialConfig: Gsc
                 </p>
                 <p className="leading-relaxed">
                   {config.oauthReady
-                    ? "Your Google Cloud OAuth credentials are already configured! Click Connect with Google to authorize Search Console using your existing Google Cloud project (make sure the callback URL below is added to Authorized redirect URIs in Google Cloud Console)."
+                    ? "Your Google Cloud OAuth credentials are already configured! Click Connect with Google to authorize Search Console using your existing Google Cloud project and callback URL."
                     : "Connect via Google OAuth or add a Service Account (GSC_CLIENT_EMAIL & GSC_PRIVATE_KEY) in agent-app/.env.local and restart the server."}
                 </p>
               </div>
@@ -516,12 +510,6 @@ export function AdminSearchConsoleClient({ initialConfig }: { initialConfig: Gsc
                 </a>
               ) : null}
             </div>
-
-            {config.oauthReady ? (
-              <p className="rounded-lg border border-amber-300/60 bg-white/70 px-3 py-2 font-mono text-[11px] text-zinc-800 dark:border-amber-500/30 dark:bg-zinc-950/60 dark:text-zinc-200">
-                OAuth Redirect URI: {oauthCallbackDisplay}
-              </p>
-            ) : null}
 
             <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
               <span className="font-medium">Or Service Account in .env.local (restart server after editing):</span>

@@ -4,6 +4,7 @@ import { ChannelProfileClient } from "@/components/public/ChannelProfileClient";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import {
+  resolveLiveNavbarUser,
   serializePublicProfile,
   serializePublicVideo,
 } from "@/lib/public-platform";
@@ -29,16 +30,8 @@ export default async function ChannelPage({
   const token = cookieStore.get(ACCESS_COOKIE_NAME)?.value;
   const session = token ? await verifyAccessToken(token) : null;
 
-  const initialUser = session
-    ? {
-        id: session.sub,
-        name: session.name || "Creator",
-        email: session.email || "",
-        role: session.role === "admin" ? ("admin" as const) : ("user" as const),
-      }
-    : null;
-
   await connectDB();
+  const initialUser = await resolveLiveNavbarUser(session);
 
   const profile = await CreatorProfile.findOne({ handle: cleanHandle }).lean();
   if (!profile) notFound();

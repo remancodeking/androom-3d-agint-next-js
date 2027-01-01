@@ -20,20 +20,12 @@ export async function requireAdminApi(request: NextRequest): Promise<
     };
   }
 
-  if (session.role !== "admin") {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        { error: "Forbidden — administrator privileges required." },
-        { status: 403 },
-      ),
-    };
-  }
-
+  // Always check live MongoDB role first so DB role changes take effect immediately
+  // without requiring the user to sign out and re-mint their JWT cookie.
   if (isDatabaseConfigured()) {
     await connectDB();
-    const user = await User.findById(session.sub).select("role").lean();
-    if (!user || user.role !== "admin") {
+    const user = await User.findById(session.sub).select("role accountStatus").lean();
+    if (!user || user.accountStatus === "suspended" || user.role !== "admin") {
       return {
         ok: false,
         response: NextResponse.json(
@@ -42,6 +34,17 @@ export async function requireAdminApi(request: NextRequest): Promise<
         ),
       };
     }
+    return { ok: true, session: { ...session, role: "admin" } };
+  }
+
+  if (session.role !== "admin") {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: "Forbidden — administrator privileges required." },
+        { status: 403 },
+      ),
+    };
   }
 
   return { ok: true, session };

@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { WatchArticleClient } from "@/components/public/WatchArticleClient";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
-import { serializePublicVideo } from "@/lib/public-platform";
+import { resolveLiveNavbarUser, serializePublicVideo } from "@/lib/public-platform";
 import { CreatorProfile, PublicPlaylist, PublicVideo } from "@/models";
 
 export const dynamic = "force-dynamic";
@@ -25,16 +25,8 @@ export default async function WatchPage({
   const token = cookieStore.get(ACCESS_COOKIE_NAME)?.value;
   const session = token ? await verifyAccessToken(token) : null;
 
-  const initialUser = session
-    ? {
-        id: session.sub,
-        name: session.name || "Creator",
-        email: session.email || "",
-        role: session.role === "admin" ? ("admin" as const) : ("user" as const),
-      }
-    : null;
-
   await connectDB();
+  const initialUser = await resolveLiveNavbarUser(session);
 
   const video = await PublicVideo.findOne({ slug: cleanSlug }).lean();
   if (!video) notFound();

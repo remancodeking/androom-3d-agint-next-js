@@ -2,7 +2,7 @@ import { cookies } from "next/headers";
 import { PublicHomeClient } from "@/components/public/PublicHomeClient";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
-import { serializePublicVideo } from "@/lib/public-platform";
+import { resolveLiveNavbarUser, serializePublicVideo } from "@/lib/public-platform";
 import { CreatorProfile, PublicPlaylist, PublicVideo } from "@/models";
 
 export const dynamic = "force-dynamic";
@@ -15,19 +15,18 @@ export default async function HomePage() {
   const token = cookieStore.get(ACCESS_COOKIE_NAME)?.value;
   const session = token ? await verifyAccessToken(token) : null;
 
-  const initialUser = session
-    ? {
-        id: session.sub,
-        name: session.name || "Creator",
-        email: session.email || "",
-        role: session.role === "admin" ? ("admin" as const) : ("user" as const),
-      }
-    : null;
-
   if (!isDatabaseConfigured()) {
+    const fallbackUser = session
+      ? {
+          id: session.sub,
+          name: session.name || "Creator",
+          email: session.email || "",
+          role: session.role === "admin" ? ("admin" as const) : ("user" as const),
+        }
+      : null;
     return (
       <PublicHomeClient
-        initialUser={initialUser}
+        initialUser={fallbackUser}
         initialVideos={[]}
         initialVideosHasMore={false}
         initialShorts={[]}
@@ -37,6 +36,7 @@ export default async function HomePage() {
   }
 
   await connectDB();
+  const initialUser = await resolveLiveNavbarUser(session);
 
   // STRICT REAL-DATA QUERY: Zero dummy/seeded videos — ONLY real published videos & Shorts
   const videoFilter = {

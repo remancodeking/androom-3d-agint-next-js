@@ -21,12 +21,13 @@ export default async function GoogleSearchConsolePage() {
     redirect("/login?from=/dashboard/search-console");
   }
 
+  // Always check live DB role so role changes in MongoDB take effect immediately
   let isAdmin = session.role === "admin";
-  if (isAdmin && isDatabaseConfigured()) {
+  if (isDatabaseConfigured()) {
     try {
       await connectDB();
-      const user = await User.findById(session.sub).select("role").lean();
-      isAdmin = Boolean(user && user.role === "admin");
+      const user = await User.findById(session.sub).select("role accountStatus").lean();
+      isAdmin = Boolean(user && user.accountStatus !== "suspended" && user.role === "admin");
     } catch {
       isAdmin = false;
     }

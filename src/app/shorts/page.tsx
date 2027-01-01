@@ -2,7 +2,7 @@ import { cookies } from "next/headers";
 import { ShortsViewerClient } from "@/components/public/ShortsViewerClient";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
-import { serializePublicVideo } from "@/lib/public-platform";
+import { resolveLiveNavbarUser, serializePublicVideo } from "@/lib/public-platform";
 import { CreatorProfile, PublicVideo, PublicVideoInteraction } from "@/models";
 
 export const dynamic = "force-dynamic";
@@ -12,19 +12,10 @@ export default async function ShortsFeedPage() {
   const token = cookieStore.get(ACCESS_COOKIE_NAME)?.value;
   const session = token ? await verifyAccessToken(token) : null;
 
-  const initialUser = session
-    ? {
-        id: session.sub,
-        name: session.name || "Creator",
-        email: session.email || "",
-        role: session.role === "admin" ? ("admin" as const) : ("user" as const),
-      }
-    : null;
-
   if (!isDatabaseConfigured()) {
     return (
       <ShortsViewerClient
-        initialUser={initialUser}
+        initialUser={null}
         initialShorts={[]}
         initialHasMore={false}
       />
@@ -32,6 +23,7 @@ export default async function ShortsFeedPage() {
   }
 
   await connectDB();
+  const initialUser = await resolveLiveNavbarUser(session);
 
   const filter = { isPublic: true, status: "published", videoType: "short" };
   const [total, rawShorts] = await Promise.all([

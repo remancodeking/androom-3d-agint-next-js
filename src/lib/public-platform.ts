@@ -9,6 +9,7 @@ import {
 import {
   CreatorProfile,
   PublicVideo,
+  User,
   type ICreatorProfile,
   type IPublicVideo,
 } from "@/models";
@@ -222,6 +223,37 @@ export async function getOptionalSession(request: NextRequest): Promise<AuthToke
   const token = request.cookies.get(ACCESS_COOKIE_NAME)?.value;
   if (!token) return null;
   return verifyAccessToken(token);
+}
+
+/**
+ * Resolves live NavbarUser fields (including live MongoDB `role`) so manual DB role updates
+ * or Admin role promotions take effect immediately without requiring sign-out/sign-in.
+ */
+export async function resolveLiveNavbarUser(session: AuthTokenPayload | null) {
+  if (!session?.sub) return null;
+  try {
+    const dbUser = await User.findById(session.sub)
+      .select("name email role avatarUrl accountStatus")
+      .lean();
+    if (dbUser) {
+      if (dbUser.accountStatus === "suspended") return null;
+      return {
+        id: dbUser._id.toString(),
+        name: dbUser.name,
+        email: dbUser.email,
+        role: dbUser.role === "admin" ? ("admin" as const) : ("user" as const),
+        avatarUrl: dbUser.avatarUrl || "",
+      };
+    }
+  } catch {
+    // Fallback to JWT payload
+  }
+  return {
+    id: session.sub,
+    name: session.name || "Creator",
+    email: session.email || "",
+    role: session.role === "admin" ? ("admin" as const) : ("user" as const),
+  };
 }
 
 /**

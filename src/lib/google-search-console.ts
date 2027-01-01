@@ -2,6 +2,7 @@ import { importPKCS8, SignJWT } from "jose";
 import { SITE_CONFIG } from "@/config/siteConfig";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
+import { getYouTubeOAuthConfig } from "@/lib/youtube";
 import { GscConnection } from "@/models";
 
 const GOOGLE_AUTH_URI = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -39,13 +40,12 @@ export function getDefaultSitemapUrl(): string {
 }
 
 export function getGscOAuthClientConfig(origin?: string) {
-  const clientId =
-    process.env.GSC_OAUTH_CLIENT_ID?.trim() || process.env.YOUTUBE_CLIENT_ID?.trim() || "";
-  const clientSecret =
-    process.env.GSC_OAUTH_CLIENT_SECRET?.trim() || process.env.YOUTUBE_CLIENT_SECRET?.trim() || "";
-  const baseOrigin = (origin || process.env.APP_URL || "http://localhost:3001").replace(/\/+$/, "");
-  const redirectUri =
-    process.env.GSC_OAUTH_REDIRECT_URI?.trim() || `${baseOrigin}${GSC_OAUTH_CALLBACK_PATH}`;
+  const ytCfg = getYouTubeOAuthConfig(origin);
+  const clientId = process.env.GSC_OAUTH_CLIENT_ID?.trim() || ytCfg.clientId;
+  const clientSecret = process.env.GSC_OAUTH_CLIENT_SECRET?.trim() || ytCfg.clientSecret;
+  // Reuse the already-whitelisted YouTube Google OAuth callback URI by default
+  // so connecting Search Console works immediately with zero redirect_uri_mismatch errors.
+  const redirectUri = process.env.GSC_OAUTH_REDIRECT_URI?.trim() || ytCfg.redirectUri;
   return {
     configured: Boolean(clientId && clientSecret),
     clientId,

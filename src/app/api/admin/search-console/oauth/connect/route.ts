@@ -22,7 +22,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(target);
   }
 
-  const state = crypto.randomUUID();
+  // Prefix with `gsc:` so the shared Google OAuth callback routes this cleanly to GSC
+  const state = `gsc:${crypto.randomUUID()}`;
   const authUrl = buildGscOAuthUrl(state, origin);
 
   const response = NextResponse.redirect(authUrl);

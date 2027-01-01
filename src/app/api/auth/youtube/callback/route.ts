@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { GET as handleGscOAuthCallback } from "@/app/api/admin/search-console/oauth/callback/route";
 import { buildAppUrl, getAppUrl, isSecureOrigin } from "@/lib/app-url";
 import { encryptSecret } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
@@ -21,11 +22,18 @@ function inferLanguage(defaultLanguage?: string): ChannelLanguageCode {
 }
 
 export async function GET(request: NextRequest) {
-  const origin = getAppUrl(request);
   const url = request.nextUrl;
+  const state = url.searchParams.get("state");
+
+  // If this Google OAuth flow was started from Admin Google Search Console (`state=gsc:...`),
+  // route directly into the admin GSC callback handler using the exact same whitelisted redirect URI.
+  if (state && state.startsWith("gsc:")) {
+    return handleGscOAuthCallback(request);
+  }
+
+  const origin = getAppUrl(request);
   const oauthError = url.searchParams.get("error");
   const code = url.searchParams.get("code");
-  const state = url.searchParams.get("state");
   const storedState = request.cookies.get(YOUTUBE_OAUTH_STATE_COOKIE)?.value;
 
   const redirectWith = (params: Record<string, string>, activeChannelMongoId?: string) => {
