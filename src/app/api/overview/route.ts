@@ -67,17 +67,25 @@ export async function GET(request: NextRequest) {
     ? { $or: [{ userId: session.sub }, { userId: null }, { userId: { $exists: false } }] }
     : { userId: session.sub };
 
-  // 1. Real Media Library metrics + scheduled items + post-upload checklists from MongoDB
-  const [assets, allAccounts, pendingJobs] = await Promise.all([
+  // 1. Real Media Library metrics + owned connected accounts strictly for THIS user
+  const [assets, allAccounts] = await Promise.all([
     VideoAsset.find(assetOwnerFilter).sort({ updatedAt: -1 }).lean(),
-    PlatformAccount.find({ connected: true })
+    PlatformAccount.find({ userId: session.sub, connected: true })
       .select("+accessToken +refreshToken")
       .sort({ isDefault: -1, updatedAt: -1 }),
-    UploadJob.find({ status: { $in: ["queued", "processing", "scheduled"] } })
-      .sort({ scheduledFor: 1, createdAt: -1 })
-      .limit(40)
-      .lean(),
   ]);
+
+  const ownedChannelObjectIds = allAccounts.map((a) => a._id);
+  const pendingJobs =
+    ownedChannelObjectIds.length > 0
+      ? await UploadJob.find({
+          channelId: { $in: ownedChannelObjectIds },
+          status: { $in: ["queued", "processing", "scheduled"] },
+        })
+          .sort({ scheduledFor: 1, createdAt: -1 })
+          .limit(40)
+          .lean()
+      : [];
 
   const accountNameById = new Map<string, string>();
   for (const acc of allAccounts) {
@@ -289,13 +297,8 @@ export async function GET(request: NextRequest) {
   let totalFacebookShares = 0;
 
   for (const fbDoc of fbDocs) {
-    const pageId = fbDoc.channelId || fbCfg.pageId || "";
-    const storedToken = decryptSecret(fbDoc.accessToken || "");
-    const pageToken =
-      storedToken ||
-      (fbCfg.hasDirectPageToken && (!pageId || pageId === fbCfg.pageId)
-        ? fbCfg.pageAccessToken
-        : "");
+    const pageId = fbDoc.channelId || "";
+    const pageToken = decryptSecret(fbDoc.accessToken || "");
 
     if (!pageId || !pageToken) {
       totalFacebookFollowers += Number(fbDoc.subscriberCount || 0);

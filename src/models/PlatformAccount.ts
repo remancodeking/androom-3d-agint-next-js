@@ -1,4 +1,4 @@
-import mongoose, { Schema, type Document, type Model } from "mongoose";
+import mongoose, { Schema, type Document, type Model, type Types } from "mongoose";
 
 export type PlatformName = "youtube" | "tiktok" | "facebook";
 export type PlatformPostMode = "direct_post" | "draft_inbox";
@@ -52,6 +52,7 @@ export const DEFAULT_CHANNEL_SETTINGS: IChannelSettings = {
 };
 
 export interface IPlatformAccount extends Document {
+  userId?: Types.ObjectId;
   platform: PlatformName;
   accountName: string;
   handle: string;
@@ -111,6 +112,12 @@ const ChannelSettingsSchema = new Schema<IChannelSettings>(
 
 const PlatformAccountSchema = new Schema<IPlatformAccount>(
   {
+    userId: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      index: true,
+    },
     platform: {
       type: String,
       enum: ["youtube", "tiktok", "facebook"],
@@ -148,7 +155,7 @@ const PlatformAccountSchema = new Schema<IPlatformAccount>(
   { timestamps: true },
 );
 
-PlatformAccountSchema.index({ platform: 1, channelId: 1 });
+PlatformAccountSchema.index({ userId: 1, platform: 1, channelId: 1 });
 
 export const PlatformAccount: Model<IPlatformAccount> =
   (mongoose.models.PlatformAccount as Model<IPlatformAccount>) ||

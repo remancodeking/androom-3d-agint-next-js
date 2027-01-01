@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { GET as handleGscOAuthCallback } from "@/app/api/admin/search-console/oauth/callback/route";
 import { buildAppUrl, getAppUrl, isSecureOrigin } from "@/lib/app-url";
+import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { encryptSecret } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import {
@@ -73,6 +74,12 @@ export async function GET(request: NextRequest) {
     return redirectWith({ error: "YouTube OAuth credentials missing in environment variables." });
   }
 
+  const accessToken = request.cookies.get(ACCESS_COOKIE_NAME)?.value;
+  const session = accessToken ? await verifyAccessToken(accessToken) : null;
+  if (!session?.sub) {
+    return redirectWith({ error: "Your session expired. Please sign in and reconnect YouTube." });
+  }
+
   try {
     const tokens = await exchangeYouTubeCode(code, origin);
     const channel = await fetchMyYouTubeChannel(tokens.access_token);
@@ -87,9 +94,13 @@ export async function GET(request: NextRequest) {
 
     const ytChannelId = channel?.channelId || `yt-${Date.now()}`;
     const inferredLang = inferLanguage(channel?.defaultLanguage);
-    const existingCount = await PlatformAccount.countDocuments({ connected: true });
+    const existingCount = await PlatformAccount.countDocuments({
+      userId: session.sub,
+      connected: true,
+    });
 
     const updateDoc: Record<string, unknown> = {
+      userId: session.sub,
       platform: "youtube",
       accountName: channel?.title || "Connected YouTube Channel",
       handle: channel?.handle || "@youtube-channel",
@@ -114,9 +125,9 @@ export async function GET(request: NextRequest) {
       updateDoc.refreshToken = encryptSecret(tokens.refresh_token);
     }
 
-    // Multi-channel support: match by `{ platform: "youtube", channelId }` so unlimited channels share one Google Cloud OAuth app
+    // Strict per-user multi-channel binding: `{ userId, platform: "youtube", channelId }`
     const saved = await PlatformAccount.findOneAndUpdate(
-      { platform: "youtube", channelId: ytChannelId },
+      { userId: session.sub, platform: "youtube", channelId: ytChannelId },
       {
         $set: updateDoc,
         $setOnInsert: {

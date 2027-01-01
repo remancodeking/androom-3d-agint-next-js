@@ -9,6 +9,7 @@ import {
   signRefreshToken,
 } from "@/lib/auth";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
+import { issueOtpChallenge } from "@/lib/otp";
 import { ensureCreatorProfileForUser } from "@/lib/public-platform";
 import { RefreshToken, User } from "@/models";
 
@@ -112,6 +113,39 @@ export async function POST(request: NextRequest) {
       userAgent: request.headers.get("user-agent") ?? "",
     });
 
+    // Issue 6-digit email verification OTP immediately upon signup
+    let otpInfo: {
+      emailSent: boolean;
+      emailError: string | null;
+      resendConfigured: boolean;
+      expiresAt: string;
+      devPreviewCode?: string;
+    } = {
+      emailSent: false,
+      emailError: null,
+      resendConfigured: false,
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+    };
+    try {
+      const issued = await issueOtpChallenge({
+        userId: user._id.toString(),
+        email: user.email,
+        action: "account_verify",
+        targetId: "signup",
+      });
+      otpInfo = {
+        emailSent: issued.emailSent,
+        emailError: issued.emailError,
+        resendConfigured: issued.resendConfigured,
+        expiresAt: issued.expiresAt,
+        devPreviewCode: issued.devPreviewCode,
+      };
+    } catch (otpErr) {
+      console.error("[auth/register] OTP send error:", otpErr);
+      otpInfo.emailError =
+        otpErr instanceof Error ? otpErr.message : "Failed to send verification code email.";
+    }
+
     const response = NextResponse.json(
       {
         user: {
@@ -119,8 +153,11 @@ export async function POST(request: NextRequest) {
           name: user.name,
           email: user.email,
           role: user.role,
+          emailVerified: false,
           avatarUrl: user.avatarUrl || "",
         },
+        otpRequired: true,
+        otp: otpInfo,
       },
       { status: 201 },
     );

@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { buildAppUrl, getAppUrl, isSecureOrigin } from "@/lib/app-url";
+import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { encryptSecret } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import {
@@ -57,6 +58,12 @@ export async function GET(request: NextRequest) {
     return redirectWith({ error: "TikTok credentials missing in environment variables." });
   }
 
+  const accessToken = request.cookies.get(ACCESS_COOKIE_NAME)?.value;
+  const session = accessToken ? await verifyAccessToken(accessToken) : null;
+  if (!session?.sub) {
+    return redirectWith({ error: "Your session expired. Please sign in and reconnect TikTok." });
+  }
+
   try {
     const tokens = await exchangeTikTokCode(code, origin, codeVerifier);
     const profile = await fetchTikTokUserProfile(tokens.access_token);
@@ -69,9 +76,10 @@ export async function GET(request: NextRequest) {
 
     const openId = profile?.openId || tokens.open_id || `tt-${Date.now()}`;
     await PlatformAccount.findOneAndUpdate(
-      { platform: "tiktok", channelId: openId },
+      { userId: session.sub, platform: "tiktok", channelId: openId },
       {
         $set: {
+          userId: session.sub,
           platform: "tiktok",
           accountName: profile?.displayName || "TikTok Account",
           handle: profile?.handle || "@tiktok",

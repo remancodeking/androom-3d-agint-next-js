@@ -6,10 +6,13 @@ import { ActivityLog, OtpChallenge, User, type OtpActionType } from "@/models";
 
 const OTP_TTL_MINUTES = 10;
 const OTP_MAX_ATTEMPTS = 5;
+const OTP_COOLDOWN_SEC = 45;
+const OTP_MAX_PER_HOUR = 6;
 export const DELETE_VIDEO_OTP_TRUST_DAYS = 7;
 
 const ACTION_LABELS: Record<OtpActionType, string> = {
   account_verify: "Account Email Verification",
+  password_reset: "Password Reset",
   delete_video: "Permanent Video Deletion",
   disconnect_channel: "Channel Disconnection",
   create_api_key: "Create Automation API Key",
@@ -34,6 +37,34 @@ export async function issueOtpChallenge(options: {
   }
 
   await connectDB();
+
+  // Rate limit: enforce cooldown & hourly cap to prevent OTP spam/abuse
+  const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+  const recentCount = await OtpChallenge.countDocuments({
+    userId: options.userId,
+    action: options.action,
+    createdAt: { $gte: oneHourAgo },
+  });
+  if (recentCount >= OTP_MAX_PER_HOUR) {
+    throw new Error("Too many verification code requests. Please wait an hour and try again.");
+  }
+
+  const latest = await OtpChallenge.findOne({
+    userId: options.userId,
+    action: options.action,
+    targetId: options.targetId || "",
+  })
+    .sort({ createdAt: -1 })
+    .select("createdAt")
+    .lean();
+
+  if (latest?.createdAt) {
+    const elapsedSec = Math.floor((Date.now() - new Date(latest.createdAt).getTime()) / 1000);
+    if (elapsedSec < OTP_COOLDOWN_SEC) {
+      const waitSec = OTP_COOLDOWN_SEC - elapsedSec;
+      throw new Error(`Please wait ${waitSec}s before requesting a new verification code.`);
+    }
+  }
 
   const code = generateSixDigitOtp();
   const codeHash = hashApiKey(code);

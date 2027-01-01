@@ -38,7 +38,11 @@ export async function GET(request: NextRequest) {
 
   if (isDatabaseConfigured()) {
     await connectDB();
-    const docs = await PlatformAccount.find({ platform: "tiktok", connected: true })
+    const docs = await PlatformAccount.find({
+      userId: session.sub,
+      platform: "tiktok",
+      connected: true,
+    })
       .sort({ isDefault: -1, updatedAt: -1 })
       .lean();
 
@@ -64,11 +68,15 @@ export async function GET(request: NextRequest) {
         selectedAccount
           ? {
               $and: [
+                { userId: session.sub },
                 { $or: [{ folder: "tiktok" }, { folder: "shared" }, { folder: "all" }] },
                 { $or: [{ channelId: selectedAccount.id }, { channelId: null }, { channelId: { $exists: false } }] },
               ],
             }
-          : { $or: [{ folder: "tiktok" }, { folder: "shared" }, { folder: "all" }] };
+          : {
+              userId: session.sub,
+              $or: [{ folder: "tiktok" }, { folder: "shared" }, { folder: "all" }],
+            };
 
       const assets = await VideoAsset.find(query).sort({ createdAt: -1 }).lean();
 

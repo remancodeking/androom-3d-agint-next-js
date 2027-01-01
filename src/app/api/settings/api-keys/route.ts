@@ -206,10 +206,14 @@ export async function POST(request: NextRequest) {
 
     await connectDB();
 
-    const channel = await PlatformAccount.findById(channelId);
-    if (!channel || !channel.connected) {
+    const channel = await PlatformAccount.findOne({
+      _id: channelId,
+      userId: session.sub,
+      connected: true,
+    });
+    if (!channel) {
       return NextResponse.json(
-        { error: "Bound channel was not found or is not connected." },
+        { error: "Bound channel was not found or does not belong to your account." },
         { status: 404 },
       );
     }

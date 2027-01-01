@@ -63,9 +63,10 @@ export async function GET(request: NextRequest) {
     request.cookies.get(ACTIVE_CHANNEL_COOKIE_NAME)?.value ||
     "";
 
-  // Helper to load MongoDB scheduled YouTube assets
+  // Helper to load MongoDB scheduled YouTube assets strictly for THIS user
   const loadScheduledAssets = async (channelMongoId?: string): Promise<ScheduledYouTubeItem[]> => {
     const query: Record<string, unknown> = {
+      userId: session.sub,
       "platformStatus.youtube.status": "scheduled",
     };
     if (channelMongoId && channelMongoId !== "all") {
@@ -88,9 +89,13 @@ export async function GET(request: NextRequest) {
     }));
   };
 
-  // Combined "All YouTube Channels" view when explicitly requested by the YouTube tab selector
+  // Combined "All YouTube Channels" view strictly scoped to THIS user
   if (requestedChannelId === "all") {
-    const allDocs = await PlatformAccount.find({ platform: "youtube", connected: true })
+    const allDocs = await PlatformAccount.find({
+      userId: session.sub,
+      platform: "youtube",
+      connected: true,
+    })
       .select("+accessToken +refreshToken")
       .sort({ isDefault: -1, updatedAt: -1 });
 
@@ -206,7 +211,19 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  const doc = await resolveYouTubeAccount(requestedChannelId);
+  const explicitChannelId =
+    request.nextUrl.searchParams.get("channelId") || request.headers.get("x-channel-id") || "";
+  let doc = await resolveYouTubeAccount(session.sub, requestedChannelId);
+
+  if (explicitChannelId && explicitChannelId !== "all" && !doc) {
+    return NextResponse.json(
+      { error: "Requested YouTube channel not found or does not belong to your account." },
+      { status: 403 },
+    );
+  }
+  if (!doc && !explicitChannelId) {
+    doc = await resolveYouTubeAccount(session.sub, "");
+  }
 
   if (!doc || !doc.connected || (!doc.accessToken && !doc.refreshToken)) {
     return NextResponse.json({

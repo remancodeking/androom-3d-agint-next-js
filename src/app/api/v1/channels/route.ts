@@ -9,7 +9,9 @@ export async function GET(request: NextRequest) {
 
   const all = request.nextUrl.searchParams.get("all") === "true";
   const docs = all
-    ? await PlatformAccount.find({ connected: true }).sort({ updatedAt: -1 }).lean()
+    ? await PlatformAccount.find({ userId: auth.apiKey.createdBy, connected: true })
+        .sort({ updatedAt: -1 })
+        .lean()
     : [auth.channel.toObject()];
 
   const channels = docs.map((d) => ({

@@ -5,19 +5,19 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  Database,
   Globe,
   KeyRound,
   Loader2,
   PlaySquare,
   Plus,
+  RefreshCw,
   Share2,
   ShieldAlert,
   Terminal,
   Trash2,
   Tv2,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useChannelContext } from "@/components/channels/ChannelContext";
 import { OtpConfirmModal } from "@/components/security/OtpConfirmModal";
 import {
@@ -32,8 +32,8 @@ import {
   Input,
 } from "@/components/ui";
 import { SITE_CONFIG } from "@/config/siteConfig";
-import { copyToClipboard, formatShortDate } from "@/lib/utils";
 import { API_KEY_SCOPES, type ApiKeyScope, type StoredApiKeyScope } from "@/lib/api-scopes";
+import { copyToClipboard, formatShortDate } from "@/lib/utils";
 
 const SCOPE_LABELS: Record<ApiKeyScope, { label: string; desc: string }> = {
   "r2:upload": {
@@ -77,15 +77,11 @@ interface ApiKeyListItem {
   createdAt: string;
 }
 
-interface CreatedBundle {
+interface RevealedKeyState {
   plaintextKey: string;
+  keyName: string;
   channelName: string;
-  integration: {
-    baseUrl: string;
-    envSnippet: string;
-    routes: string[];
-    aiPrompt: string;
-  };
+  scopes: string[];
 }
 
 export function ApiAccessPanel({
@@ -102,6 +98,7 @@ export function ApiAccessPanel({
   const [appUrl, setAppUrl] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
 
   // Create form state
   const [name, setName] = useState("");
@@ -118,9 +115,10 @@ export function ApiAccessPanel({
   const [error, setError] = useState<string | null>(null);
   const [otpOpen, setOtpOpen] = useState(false);
 
-  // One-time reveal state
-  const [createdBundle, setCreatedBundle] = useState<CreatedBundle | null>(null);
+  // One-time plaintext reveal (lives ONLY in client memory until dismissed or page reloaded)
+  const [revealedKey, setRevealedKey] = useState<RevealedKeyState | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!channelId && channels[0]?.id) {
@@ -153,6 +151,11 @@ export function ApiAccessPanel({
     void loadKeys();
   }, [loadKeys]);
 
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(null), 2800);
+  };
+
   const toggleScope = (scope: ApiKeyScope) => {
     setScopes((prev) =>
       prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope],
@@ -163,11 +166,11 @@ export function ApiAccessPanel({
     e.preventDefault();
     setError(null);
     if (!name.trim()) {
-      setError("Enter a descriptive name (e.g., Antigravity Urdu Auto-Uploader).");
+      setError("Enter a descriptive name (e.g., Antigravity Vidbrix Publisher).");
       return;
     }
     if (!channelId) {
-      setError("Select a connected channel to strictly bind this API key.");
+      setError("Select a connected channel to bind this API key.");
       return;
     }
     if (scopes.length === 0) {
@@ -200,23 +203,54 @@ export function ApiAccessPanel({
     const json = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       plaintextKey?: string;
-      key?: { channelName?: string };
-      integration?: CreatedBundle["integration"];
+      key?: { name?: string; channelName?: string; scopes?: string[] };
       error?: string;
     };
 
-    if (!res.ok || !json.plaintextKey || !json.integration) {
+    if (!res.ok || !json.plaintextKey) {
       setError(json.error || "Failed to create API key.");
       return;
     }
 
-    setCreatedBundle({
+    setRevealedKey({
       plaintextKey: json.plaintextKey,
+      keyName: json.key?.name || name.trim(),
       channelName: json.key?.channelName || "",
-      integration: json.integration,
+      scopes: json.key?.scopes || scopes,
     });
     setName("");
+    showToast("API key created and injected into the Integration Prompt below.");
     await loadKeys();
+  };
+
+  const handleRegenerate = async (id: string) => {
+    setError(null);
+    setRegeneratingId(id);
+    try {
+      const res = await fetch(`/api/settings/api-keys/${encodeURIComponent(id)}/regenerate`, {
+        method: "POST",
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        plaintextKey?: string;
+        key?: { name?: string; channelName?: string; scopes?: string[] };
+        error?: string;
+      };
+      if (!res.ok || !json.plaintextKey) {
+        setError(json.error || "Failed to regenerate API key.");
+        return;
+      }
+      setRevealedKey({
+        plaintextKey: json.plaintextKey,
+        keyName: json.key?.name || "Regenerated Key",
+        channelName: json.key?.channelName || "",
+        scopes: json.key?.scopes || [],
+      });
+      showToast("API key regenerated! Copy it now — old key is invalidated.");
+      await loadKeys();
+    } finally {
+      setRegeneratingId(null);
+    }
   };
 
   const handleRevoke = async (id: string) => {
@@ -226,6 +260,7 @@ export function ApiAccessPanel({
         method: "DELETE",
       });
       if (res.ok) {
+        showToast("API key revoked immediately.");
         await loadKeys();
       }
     } finally {
@@ -233,130 +268,188 @@ export function ApiAccessPanel({
     }
   };
 
-  const copyText = async (label: string, text: string) => {
+  const copyText = async (label: string, text: string, toastText?: string) => {
     const ok = await copyToClipboard(text);
     if (ok) {
       setCopiedField(label);
+      if (toastText) showToast(toastText);
       setTimeout(() => setCopiedField(null), 2000);
     } else {
-      setError("Could not access clipboard automatically—please select and copy the text manually.");
+      setError("Could not access clipboard automatically—please select and copy manually.");
     }
   };
 
+  const effectiveBaseUrl = appUrl || SITE_CONFIG.siteUrl;
+  const injectedApiKey = revealedKey?.plaintextKey || "YOUR_API_KEY";
+
+  const fullIntegrationPrompt = useMemo(() => {
+    const vbLines =
+      vidbrixChannels.length > 0
+        ? vidbrixChannels
+            .map(
+              (vc) =>
+                `  - ${vc.displayName} (@${vc.handle}) | vidbrix_channel_id="${vc.id}" | R2 folder: channels/${vc.r2Folder || vc.handle}/`,
+            )
+            .join("\n")
+        : `  - (Create or check your Vidbrix channel in Dashboard -> Public Video)`;
+
+    const socialLines =
+      channels.length > 0
+        ? channels
+            .map((c) => {
+              const field =
+                c.platform === "facebook"
+                  ? "facebook_page_id"
+                  : c.platform === "tiktok"
+                    ? "tiktok_account_id"
+                    : "youtube_channel_id";
+              return `  - [${c.platform.toUpperCase()}] ${c.accountName} (${c.language.toUpperCase()}) | ${field}="${c.channelId || c.id}" | studio_id="${c.id}"`;
+            })
+            .join("\n")
+        : "  - (No social channels connected under this account yet)";
+
+    return `# ${SITE_CONFIG.name} (${SITE_CONFIG.domain}) — Official API Integration Prompt & Rules
+
+## 1. Base URL & Authentication
+- Base API URL: ${effectiveBaseUrl}/api
+- Auth Header:  Authorization: Bearer ${injectedApiKey}
+  (Alternative: x-api-key: ${injectedApiKey})
+- Storage:      Cloudflare R2 (bucket: ${r2BucketName})
+
+## 2. Your Owned Destinations (Strictly Isolated to Your Account)
+### ${SITE_CONFIG.name} Public Channels:
+${vbLines}
+
+### Connected Social Destinations:
+${socialLines}
+
+## 3. Available API Endpoints
+1. Upload Video/Thumbnail to Cloudflare R2 Media Library (scope: r2:upload)
+   POST ${effectiveBaseUrl}/api/v1/upload
+   - multipart/form-data: file (MP4/MOV/WebM), thumbnail (optional JPG/PNG), title, description, tags, folder, language, idempotency_key
+   - Returns: { ok, job_id, asset_id, r2_url, r2_key, thumbnail_url, duration_sec, aspect_ratio }
+
+2. Publish / Update / List ${SITE_CONFIG.name} Public Videos & Shorts + HTML Article (scope: vidbrix:publish)
+   POST  ${effectiveBaseUrl}/api/v1/public-videos
+   PATCH ${effectiveBaseUrl}/api/v1/public-videos
+   GET   ${effectiveBaseUrl}/api/v1/public-videos
+   - POST accepts multipart/form-data (file + optional thumbnail) OR application/json (r2_video_key or asset_id)
+   - Required JSON/Form fields when status="published":
+     {
+       "vidbrix_handle": "${vidbrixChannels[0]?.handle || "your-handle"}",
+       "title": "Video Title",
+       "video_type": "video" | "short",
+       "aspect_ratio": "16:9" | "9:16",
+       "status": "published" | "draft" | "unlisted",
+       "r2_video_key": "channels/<handle>/videos/<file>.mp4",   // or upload multipart file
+       "r2_thumbnail_key": "channels/<handle>/thumbnails/<thumb>.jpg", // optional (auto-attached from Media Library if matched)
+       "article_html": "<h2>Heading</h2><p>Full companion HTML article...</p>"
+     }
+   - PATCH updates an existing owned video by { "id" | "slug", "title", "article_html", "r2_thumbnail_key", "status" }
+   - Response (201/200): { ok: true, video: { id, slug, title, video_type, status, sitemap_status, r2_video_key, stream_url, thumbnail_url, watch_url } }
+
+3. Publish to YouTube / Facebook / TikTok (scope: youtube:publish | facebook:publish | tiktok:publish)
+   POST ${effectiveBaseUrl}/api/v1/publish
+   - JSON: { platform, youtube_channel_id | facebook_page_id | tiktok_account_id, target_id, asset_id, title, description, is_short, schedule_mode: "next_slot" | "immediate" }
+
+4. Jobs, Channels & Analytics (scope: analytics:read)
+   GET ${effectiveBaseUrl}/api/v1/jobs/:job_id
+   GET ${effectiveBaseUrl}/api/v1/channels
+   GET ${effectiveBaseUrl}/api/v1/analytics?youtube_channel_id=<ID> (or facebook_page_id=<ID>)
+
+5. Public Streaming & Sitemap
+   GET ${effectiveBaseUrl}/api/public/media?key=<R2_KEY> (HTTP 206 Range streaming)
+   GET ${effectiveBaseUrl}/sitemap.xml (Admin-approved public videos only)
+
+## 4. Strict Rules & Security Constraints
+- Companion HTML Article REQUIRED on Publish: Publishing a public video with status="published" requires non-empty \`article_html\` (otherwise returns HTTP 400).
+- Allowed HTML Tags (Server-Side XSS Sanitized via sanitize-html):
+  p, h1-h6, strong, b, em, i, u, s, ul, ol, li, blockquote, code, pre, a (http/https/mailto), img (http/https or /api/public/media), br, hr, figure, figcaption, span, div, table, thead, tbody, tr, th, td.
+- Blocked HTML: <script>, <iframe>, <style>, inline event handlers (onerror/onclick/onload), and javascript: URLs are automatically stripped.
+- Per-Channel Cloudflare R2 Folder Structure:
+  - Videos:         channels/{channel_folder}/videos/{filename}
+  - Shorts:         channels/{channel_folder}/shorts/{filename}
+  - Thumbnails:     channels/{channel_folder}/thumbnails/{filename}
+  - Article Images: channels/{channel_folder}/articles/images/{filename}
+- File Limits: Videos MP4/MOV/WebM (keep direct HTTP uploads under 100 MB behind Cloudflare proxy; max 500 MB in R2). Images JPG/PNG/WebP/GIF up to 10 MB.
+- Strict Multi-Tenant Isolation: Keys can ONLY access channels, videos, and R2 media owned by this user account. Delete/disconnect operations are never permitted via API keys.
+- Error Codes: 400 (validation/missing article), 401 (invalid/revoked/expired key), 403 (insufficient scope or channel mismatch), 404 (not found), 413 (payload > 100 MB proxy cap), 429 (rate limit), 503 (storage/DB unavailable).`;
+  }, [effectiveBaseUrl, injectedApiKey, r2BucketName, vidbrixChannels, channels]);
+
   return (
-    <div className="space-y-5">
-      {/* One-Time Key Reveal + Auto-Generated AI Integration Snippet */}
-      {createdBundle ? (
-        <Card className="border-emerald-300 dark:border-emerald-500/40">
-          <CardHeader>
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                <CardTitle>API Key Created — Copy Now (Shown Once Only)</CardTitle>
-              </div>
-              <Button variant="ghost" size="sm" onClick={() => setCreatedBundle(null)}>
-                Dismiss
-              </Button>
-            </div>
-            <CardDescription>
-              Bound strictly to <strong>{createdBundle.channelName}</strong>. Only a SHA-256 hash is
-              stored in MongoDB—this plaintext key cannot be viewed again.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {/* Plaintext Key */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Plaintext API Key
-                </span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => void copyText("key", createdBundle.plaintextKey)}
-                >
-                  {copiedField === "key" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  <span>{copiedField === "key" ? "Copied" : "Copy Key"}</span>
-                </Button>
-              </div>
-              <pre className="overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-950 px-3.5 py-2.5 font-mono text-xs text-emerald-400 dark:border-zinc-800">
-                {createdBundle.plaintextKey}
-              </pre>
-            </div>
-
-            {/* Local .api Snippet */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Local `.api` File Snippet (`APP_URL` + `API_KEY` + `DEFAULT_CHANNEL_ID`)
-                </span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => void copyText("env", createdBundle.integration.envSnippet)}
-                >
-                  {copiedField === "env" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  <span>{copiedField === "env" ? "Copied" : "Copy .api"}</span>
-                </Button>
-              </div>
-              <pre className="overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-50 p-3 font-mono text-xs text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">
-                {createdBundle.integration.envSnippet}
-              </pre>
-            </div>
-
-            {/* Available Endpoints */}
-            <div className="space-y-1.5">
-              <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                Available Automation Routes
-              </span>
-              <pre className="overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-50 p-3 font-mono text-[11px] text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300">
-                {createdBundle.integration.routes.join("\n")}
-              </pre>
-            </div>
-
-            {/* Ready-to-Use AI Prompt */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  <Terminal className="h-3.5 w-3.5" />
-                  <span>Ready-to-Use Antigravity AI Instruction Prompt</span>
-                </span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => void copyText("prompt", createdBundle.integration.aiPrompt)}
-                >
-                  {copiedField === "prompt" ? (
-                    <Check className="h-3.5 w-3.5" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                  <span>{copiedField === "prompt" ? "Copied" : "Copy AI Prompt"}</span>
-                </Button>
-              </div>
-              <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg border border-zinc-200 bg-zinc-50 p-3 font-mono text-[11px] leading-relaxed text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">
-                {createdBundle.integration.aiPrompt}
-              </pre>
-            </div>
-          </CardContent>
-        </Card>
+    <div className="space-y-6">
+      {toastMsg ? (
+        <div className="fixed right-4 bottom-4 z-50 flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800 shadow-lg dark:border-emerald-500/40 dark:bg-emerald-950 dark:text-emerald-200">
+          <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+          <span>{toastMsg}</span>
+        </div>
       ) : null}
 
-      {/* Create New API Key Card */}
+      {/* =====================================================================
+          BOX 1: DEDICATED API KEY MANAGEMENT
+      ====================================================================== */}
       <Card>
         <CardHeader>
           <div className="flex items-center gap-2">
             <KeyRound className="h-4 w-4 text-zinc-500" />
-            <CardTitle>Create Channel-Bound Automation API Key</CardTitle>
+            <CardTitle>Box 1 — API Key Management</CardTitle>
           </div>
           <CardDescription>
-            Keys are strictly bound to a single channel so AI automation never posts an Urdu video
-            to an English channel (or vice versa). Keys can never delete videos or disconnect
-            channels.
+            Create, copy (one-time), regenerate, or revoke scoped API keys. Keys are hashed with
+            SHA-256 at rest and strictly isolated to your own account &amp; channels.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <form onSubmit={handleRequestCreate} className="space-y-4">
+        <CardContent className="space-y-5">
+          {/* One-Time Plaintext Key Reveal Banner */}
+          {revealedKey ? (
+            <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-4 dark:border-emerald-500/40 dark:bg-emerald-500/10">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  <p className="text-xs font-semibold text-emerald-950 dark:text-emerald-200">
+                    New API Key Ready: {revealedKey.keyName}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() =>
+                      void copyText("revealed-key", revealedKey.plaintextKey, "API key copied!")
+                    }
+                  >
+                    {copiedField === "revealed-key" ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>{copiedField === "revealed-key" ? "Copied" : "Copy API Key"}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setRevealedKey(null)}
+                  >
+                    Dismiss
+                  </Button>
+                </div>
+              </div>
+              <p className="mt-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                Copy your API key now — for security, it will not be shown again after you dismiss
+                or reload this page. It has also been injected into Box 2 (Integration Prompt) below.
+              </p>
+              <pre className="mt-2.5 overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-950 px-3.5 py-2.5 font-mono text-xs text-emerald-400 dark:border-zinc-800">
+                {revealedKey.plaintextKey}
+              </pre>
+            </div>
+          ) : null}
+
+          {/* Create New Key Form */}
+          <form
+            onSubmit={handleRequestCreate}
+            className="space-y-4 rounded-xl border border-zinc-200 bg-zinc-50/60 p-4 dark:border-zinc-800 dark:bg-zinc-950/50"
+          >
             {error ? (
               <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -364,21 +457,21 @@ export function ApiAccessPanel({
               </div>
             ) : null}
 
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Key Label
+                  Key Name
                 </label>
                 <Input
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Antigravity Urdu Shorts"
+                  placeholder="e.g. Vidbrix AI Publisher"
                 />
               </div>
 
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Bind Strictly to Channel
+                  Bind to Channel
                 </label>
                 <select
                   value={channelId}
@@ -399,7 +492,7 @@ export function ApiAccessPanel({
 
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Key Expiration
+                  Expiration
                 </label>
                 <select
                   value={expiryPreset}
@@ -441,8 +534,8 @@ export function ApiAccessPanel({
                       key={scope}
                       className={`flex items-start gap-2.5 rounded-lg border p-2.5 text-xs transition-colors cursor-pointer ${
                         checked
-                          ? "border-zinc-900 bg-zinc-50 dark:border-zinc-300 dark:bg-zinc-900"
-                          : "border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950"
+                          ? "border-zinc-900 bg-white dark:border-zinc-300 dark:bg-zinc-900"
+                          : "border-zinc-200 bg-white/60 dark:border-zinc-800 dark:bg-zinc-950"
                       }`}
                     >
                       <input
@@ -465,10 +558,10 @@ export function ApiAccessPanel({
               </div>
             </div>
 
-            <div className="flex flex-col gap-3 border-t border-zinc-100 pt-3 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800/80">
+            <div className="flex flex-col gap-3 border-t border-zinc-200/80 pt-3 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800">
               <p className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
                 <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />
-                <span>Delete protection active: API keys cannot delete videos or disconnect channels.</span>
+                <span>Delete protection active: API keys can never delete videos or disconnect channels.</span>
               </p>
               <Button type="submit" size="sm" disabled={channels.length === 0}>
                 <Plus className="h-4 w-4" />
@@ -476,179 +569,191 @@ export function ApiAccessPanel({
               </Button>
             </div>
           </form>
+
+          {/* Issued API Keys List */}
+          <div className="overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-800">
+            <div className="border-b border-zinc-100 bg-zinc-50 px-4 py-2.5 text-xs font-semibold text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300">
+              Issued API Keys ({keys.length})
+            </div>
+            {loading ? (
+              <div className="flex items-center justify-center gap-2 py-8 text-xs text-zinc-500">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Loading API keys...</span>
+              </div>
+            ) : keys.length === 0 ? (
+              <div className="p-6">
+                <EmptyState
+                  icon={<KeyRound className="h-5 w-5" />}
+                  title="No automation API keys yet"
+                  description="Create your first scoped API key above."
+                />
+              </div>
+            ) : (
+              <div className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                {keys.map((k) => (
+                  <div
+                    key={k.id}
+                    className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                          {k.name}
+                        </p>
+                        <code className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                          {k.keyPrefix}••••••••
+                        </code>
+                        <Badge
+                          variant={
+                            k.status === "active"
+                              ? "success"
+                              : k.status === "expired"
+                                ? "warning"
+                                : "danger"
+                          }
+                          className="capitalize"
+                        >
+                          {k.status}
+                        </Badge>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        <span>Created {formatShortDate(k.createdAt)}</span>
+                        <span>·</span>
+                        <span>
+                          Last used {k.lastUsedAt ? formatShortDate(k.lastUsedAt) : "Never"}
+                        </span>
+                        <span>·</span>
+                        <span>Expires {formatShortDate(k.expiresAt)}</span>
+                        {k.channel ? (
+                          <>
+                            <span>·</span>
+                            <span>
+                              Bound to <strong>{k.channel.accountName}</strong> ({k.channel.platform})
+                            </span>
+                          </>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {k.scopes.map((s) => (
+                          <code
+                            key={s}
+                            className="rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400"
+                          >
+                            {s === "cloudinary:upload" ? "r2:upload (legacy)" : s}
+                          </code>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={regeneratingId === k.id}
+                        onClick={() => void handleRegenerate(k.id)}
+                        title="Generate a fresh secret for this key (invalidates the old secret immediately)"
+                      >
+                        {regeneratingId === k.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        )}
+                        <span>Regenerate</span>
+                      </Button>
+
+                      {k.status === "active" ? (
+                        <Button
+                          type="button"
+                          variant="danger"
+                          size="sm"
+                          disabled={revokingId === k.id}
+                          onClick={() => void handleRevoke(k.id)}
+                        >
+                          {revokingId === k.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                          <span>Revoke</span>
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </CardContent>
       </Card>
 
-      {/* Connected Accounts & Destination IDs Directory */}
+      {/* =====================================================================
+          BOX 2: DETAILED INTEGRATION PROMPT (ONE-CLICK COPY + LIVE KEY INJECTION)
+      ====================================================================== */}
       <Card>
         <CardHeader>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <CardTitle>Connected Accounts &amp; Destination IDs</CardTitle>
+              <div className="flex items-center gap-2">
+                <Terminal className="h-4 w-4 text-zinc-500" />
+                <CardTitle>Box 2 — Detailed AI &amp; Automation Integration Prompt</CardTitle>
+              </div>
               <CardDescription>
-                Copy explicit YouTube Channel IDs, Facebook Page IDs, TikTok Account IDs, or{" "}
-                {SITE_CONFIG.name} Public Channel IDs (Cloudflare R2 bucket{" "}
-                <code className="rounded bg-zinc-100 px-1 py-0.5 dark:bg-zinc-800">{r2BucketName}</code>
-                ) for automated API uploads &amp; AI prompts.
+                Complete reference with base URL, endpoints, payload schemas, HTML article/XSS rules,
+                and per-channel R2 folder paths.{" "}
+                {revealedKey ? (
+                  <strong className="text-emerald-600 dark:text-emerald-400">
+                    Your newly created API key is embedded below!
+                  </strong>
+                ) : (
+                  <span>
+                    Uses <code>YOUR_API_KEY</code> placeholder — create or regenerate a key above to
+                    auto-embed a live key.
+                  </span>
+                )}
               </CardDescription>
             </div>
-            {channels.length > 0 || vidbrixChannels.length > 0 ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  const yt = channels.filter((c) => c.platform === "youtube");
-                  const fb = channels.filter((c) => c.platform === "facebook");
-                  const tt = channels.filter((c) => c.platform === "tiktok");
-                  const lines: string[] = [
-                    `# ${SITE_CONFIG.name} — Connected Destination IDs (Cloudflare R2: ${r2BucketName})`,
-                    `APP_URL=${appUrl || (typeof window !== "undefined" ? window.location.origin : "")}`,
-                  ];
-                  if (vidbrixChannels.length > 0) {
-                    lines.push("", `# ${SITE_CONFIG.name} Public Channels (Cloudflare R2 Storage)`);
-                    for (const c of vidbrixChannels) {
-                      lines.push(
-                        `- ${c.displayName} (@${c.handle}): ${c.id}  # r2_folder=channels/${c.r2Folder || c.handle}/`,
-                      );
-                    }
-                  }
-                  if (yt.length > 0) {
-                    lines.push("", "# YouTube Channels (use as youtube_channel_id or target_id)");
-                    for (const c of yt) {
-                      lines.push(
-                        `- ${c.accountName} (${c.handle || c.language}): ${c.channelId || c.id}  # studio_id=${c.id}`,
-                      );
-                    }
-                  }
-                  if (fb.length > 0) {
-                    lines.push("", "# Facebook Pages (use as facebook_page_id or target_id)");
-                    for (const c of fb) {
-                      lines.push(
-                        `- ${c.accountName} (${c.handle || c.language}): ${c.channelId || c.id}  # studio_id=${c.id}`,
-                      );
-                    }
-                  }
-                  if (tt.length > 0) {
-                    lines.push("", "# TikTok Accounts (use as tiktok_account_id or target_id)");
-                    for (const c of tt) {
-                      lines.push(
-                        `- ${c.accountName} (${c.handle || c.language}): ${c.channelId || c.id}  # studio_id=${c.id}`,
-                      );
-                    }
-                  }
-                  void copyText("all-destination-ids", lines.join("\n"));
-                }}
-              >
-                {copiedField === "all-destination-ids" ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-500" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-                <span>
-                  {copiedField === "all-destination-ids" ? "Copied All IDs!" : "Copy All IDs"}
-                </span>
-              </Button>
-            ) : null}
+
+            <Button
+              type="button"
+              size="sm"
+              className="shrink-0"
+              onClick={() =>
+                void copyText("full-prompt", fullIntegrationPrompt, "Prompt copied!")
+              }
+            >
+              {copiedField === "full-prompt" ? (
+                <Check className="h-3.5 w-3.5" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              <span>{copiedField === "full-prompt" ? "Prompt Copied!" : "Copy Full Prompt"}</span>
+            </Button>
           </div>
         </CardHeader>
+        <CardContent>
+          <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap rounded-xl border border-zinc-200 bg-zinc-950 p-4 font-mono text-[11px] leading-relaxed text-zinc-200 dark:border-zinc-800">
+            {fullIntegrationPrompt}
+          </pre>
+          {isAdmin ? (
+            <p className="mt-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+              Admin note: Google Search Console &amp; Sitemap Approval endpoints (`/api/admin/search-console/*`, `/api/admin/sitemap-approvals`) require an authenticated Admin session cookie and are never accessible via automation API keys.
+            </p>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      {/* Connected Accounts & Destination IDs Quick Copy Directory */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Your Connected Destination IDs</CardTitle>
+          <CardDescription>
+            Strictly isolated to your account. Click Copy ID next to any channel or page.
+          </CardDescription>
+        </CardHeader>
         <CardContent className="space-y-4">
-          {channels.length === 0 ? (
-            <EmptyState
-              icon={<Terminal className="h-5 w-5" />}
-              title="No connected destinations yet"
-              description="Connect a YouTube Channel, Facebook Page, or TikTok Account from its tab to view and copy its ID here."
-            />
-          ) : (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              {(
-                [
-                  {
-                    platform: "youtube" as const,
-                    heading: "YouTube Channels",
-                    idField: "youtube_channel_id",
-                    icon: <Tv2 className="h-4 w-4 text-red-500" />,
-                    empty: "No YouTube channels connected",
-                  },
-                  {
-                    platform: "facebook" as const,
-                    heading: "Facebook Pages",
-                    idField: "facebook_page_id",
-                    icon: <Share2 className="h-4 w-4 text-blue-500" />,
-                    empty: "No Facebook Pages connected",
-                  },
-                  {
-                    platform: "tiktok" as const,
-                    heading: "TikTok Accounts",
-                    idField: "tiktok_account_id",
-                    icon: <PlaySquare className="h-4 w-4 text-zinc-900 dark:text-zinc-100" />,
-                    empty: "No TikTok accounts connected",
-                  },
-                ] as const
-              ).map((group) => {
-                const items = channels.filter((c) => c.platform === group.platform);
-                return (
-                  <div
-                    key={group.platform}
-                    className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60"
-                  >
-                    <div className="mb-2.5 flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        {group.icon}
-                        <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                          {group.heading}
-                        </span>
-                      </div>
-                      <Badge variant="neutral">{items.length}</Badge>
-                    </div>
-
-                    {items.length === 0 ? (
-                      <p className="py-3 text-[11px] text-zinc-500 dark:text-zinc-400">
-                        {group.empty}
-                      </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {items.map((acc) => {
-                          const displayId = acc.channelId || acc.id;
-                          const copyKey = `dest-${acc.id}`;
-                          const isCopied = copiedField === copyKey;
-                          return (
-                            <div
-                              key={acc.id}
-                              className="flex items-center justify-between gap-2 rounded-md border border-zinc-200 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900/70"
-                            >
-                              <div className="min-w-0">
-                                <p className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                                  {acc.accountName}
-                                </p>
-                                <code className="mt-0.5 block truncate text-[10px] text-zinc-500 dark:text-zinc-400">
-                                  {displayId}
-                                </code>
-                              </div>
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                size="sm"
-                                className="shrink-0"
-                                onClick={() => void copyText(copyKey, displayId)}
-                              >
-                                {isCopied ? (
-                                  <Check className="h-3.5 w-3.5 text-emerald-500" />
-                                ) : (
-                                  <Copy className="h-3.5 w-3.5" />
-                                )}
-                                <span>{isCopied ? "Copied!" : "Copy ID"}</span>
-                              </Button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
           {vidbrixChannels.length > 0 ? (
             <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
               <div className="mb-2.5 flex items-center justify-between">
@@ -664,7 +769,6 @@ export function ApiAccessPanel({
                 {vidbrixChannels.map((vc) => {
                   const copyKey = `vb-${vc.id}`;
                   const isCopied = copiedField === copyKey;
-                  const r2Prefix = `channels/${vc.r2Folder || vc.handle}/`;
                   return (
                     <div
                       key={vc.id}
@@ -676,7 +780,7 @@ export function ApiAccessPanel({
                           <span className="font-normal text-zinc-500">@{vc.handle}</span>
                         </p>
                         <code className="mt-0.5 block truncate text-[10px] text-zinc-500 dark:text-zinc-400">
-                          {vc.id} · {r2Prefix}
+                          {vc.id} · channels/{vc.r2Folder || vc.handle}/
                         </code>
                       </div>
                       <Button
@@ -684,7 +788,7 @@ export function ApiAccessPanel({
                         variant="secondary"
                         size="sm"
                         className="shrink-0"
-                        onClick={() => void copyText(copyKey, vc.id)}
+                        onClick={() => void copyText(copyKey, vc.id, "Channel ID copied!")}
                       >
                         {isCopied ? (
                           <Check className="h-3.5 w-3.5 text-emerald-500" />
@@ -700,254 +804,90 @@ export function ApiAccessPanel({
             </div>
           ) : null}
 
-          {/* Explicit Destination ID API Example */}
-          <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/70">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                <Terminal className="h-3.5 w-3.5 text-zinc-500" />
-                <span>Automated Upload &amp; Publish Payload (Explicit Platform + Target ID)</span>
-              </span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  const sampleYt = channels.find((c) => c.platform === "youtube");
-                  const sampleTarget = sampleYt?.channelId || sampleYt?.id || "YOUR_YOUTUBE_CHANNEL_ID";
-                  const example = JSON.stringify(
-                    {
-                      platform: "youtube",
-                      youtube_channel_id: sampleTarget,
-                      target_id: sampleTarget,
-                      asset_id: "VIDEO_ASSET_ID_FROM_UPLOAD",
-                      title: "How Liquid-Cooled AI Data Centers Work",
-                      is_short: true,
-                      schedule_mode: "next_slot",
-                      idempotency_key: "pub-example-001",
-                    },
-                    null,
-                    2,
-                  );
-                  void copyText("example-payload", example);
-                }}
-              >
-                {copiedField === "example-payload" ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-500" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-                <span>{copiedField === "example-payload" ? "Copied!" : "Copy JSON"}</span>
-              </Button>
-            </div>
-            <p className="mb-2 text-[11px] text-zinc-500 dark:text-zinc-400">
-              Pass <code>youtube_channel_id</code>, <code>facebook_page_id</code>,{" "}
-              <code>tiktok_account_id</code>, or <code>target_id</code> directly in{" "}
-              <code>POST /api/v1/upload</code>, <code>POST /api/v1/publish</code>, and{" "}
-              <code>GET /api/v1/analytics</code> (both native platform IDs and Studio IDs are accepted).
-            </p>
-            <pre className="overflow-x-auto rounded-md border border-zinc-200 bg-white p-3 font-mono text-[11px] text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">
-{`POST ${appUrl || "https://your-domain"}/api/v1/publish
-Authorization: Bearer <API_KEY>
-Content-Type: application/json
-
-{
-  "platform": "youtube",               // "youtube" | "facebook" | "tiktok"
-  "youtube_channel_id": "${channels.find((c) => c.platform === "youtube")?.channelId || "UC..."}",
-  // Or for Facebook: "facebook_page_id": "<PAGE_ID>"
-  // Or for TikTok:   "tiktok_account_id": "<ACCOUNT_ID>"
-  "asset_id": "<VIDEO_ASSET_ID>",
-  "title": "Your Video Title",
-  "is_short": true,
-  "schedule_mode": "next_slot"
-}`}
-            </pre>
-          </div>
-
-          {/* Live Vidbrix & Cloudflare R2 API Reference */}
-          <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/70">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                <Database className="h-3.5 w-3.5 text-zinc-500" />
-                <span>{SITE_CONFIG.name} Public Video &amp; Cloudflare R2 API Endpoints</span>
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  const firstVb = vidbrixChannels[0];
-                  const samplePublic = JSON.stringify(
-                    {
-                      vidbrix_handle: firstVb?.handle || "androon-3d",
-                      vidbrix_channel_id: firstVb?.id || "<VIDBRIX_CHANNEL_ID>",
-                      title: "How Undersea Fiber-Optic Cables Power the Global Internet",
-                      video_type: "short",
-                      status: "published",
-                      r2_video_key: "channels/androon-3d/shorts/undersea-cables.mp4",
-                      article_html:
-                        "<h2>Inside Deep-Sea Fiber Cables</h2><p>Over 98% of international internet traffic travels through cables thinner than a garden hose resting miles beneath the ocean.</p>",
-                    },
-                    null,
-                    2,
-                  );
-                  void copyText("public-video-payload", samplePublic);
-                }}
-              >
-                {copiedField === "public-video-payload" ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-500" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-                <span>
-                  {copiedField === "public-video-payload" ? "Copied!" : "Copy Public Video JSON"}
-                </span>
-              </Button>
-            </div>
-            <div className="grid grid-cols-1 gap-2 text-[11px] font-mono text-zinc-700 dark:text-zinc-300 md:grid-cols-2">
-              <div className="rounded-md border border-zinc-200 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900">
-                <p className="mb-1 font-sans text-[11px] font-semibold text-zinc-900 dark:text-zinc-100">
-                  Automation &amp; Cloudflare R2 ({r2BucketName})
-                </p>
-                <p>POST /api/v1/upload (scope: r2:upload)</p>
-                <p>POST /api/v1/public-videos (scope: vidbrix:publish)</p>
-                <p>GET  /api/v1/public-videos (scope: vidbrix:publish)</p>
-                <p>POST /api/v1/publish</p>
-                <p>GET  /api/media/r2-file?key=... · /api/public/media?key=...</p>
-              </div>
-              <div className="rounded-md border border-zinc-200 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900">
-                <p className="mb-1 font-sans text-[11px] font-semibold text-zinc-900 dark:text-zinc-100">
-                  {isAdmin ? "Public Platform & Admin Search Console" : "Public Platform & Sitemap"}
-                </p>
-                <p>GET  /api/public/videos · /api/public/search/suggest</p>
-                <p>GET  /api/studio/public-videos/sitemap-status</p>
-                <p>GET  /sitemap.xml (Approved videos only)</p>
-                {isAdmin ? (
-                  <>
-                    <p>POST /api/admin/search-console/sitemap</p>
-                    <p>POST /api/admin/search-console/inspect</p>
-                  </>
-                ) : null}
-              </div>
-            </div>
-            <pre className="mt-2.5 overflow-x-auto rounded-md border border-zinc-200 bg-white p-3 font-mono text-[11px] text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">
-{`POST ${appUrl || "https://vidbrix.com"}/api/v1/public-videos
-Authorization: Bearer <API_KEY>   # requires scope: vidbrix:publish
-Content-Type: multipart/form-data (or application/json)
-
-# Fields:
-# - file (MP4) OR asset_id / r2_video_key
-# - thumbnail (JPG/PNG, optional)
-# - title, article_html (required when status="published", XSS-sanitized)
-# - vidbrix_handle="${vidbrixChannels[0]?.handle || "androon-3d"}" (or vidbrix_channel_id)
-# - video_type="video" | "short", status="published" | "draft" | "unlisted"`}
-            </pre>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Active & Revoked API Keys Table */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Issued API Keys</CardTitle>
-          <CardDescription>
-            Hashed with SHA-256 at rest. Revoke any key instantaneously.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="p-0">
-          {loading ? (
-            <div className="flex items-center justify-center gap-2 py-10 text-xs text-zinc-500">
-              <Loader2 className="h-4 w-4 animate-spin" />
-              <span>Loading API keys...</span>
-            </div>
-          ) : keys.length === 0 ? (
-            <div className="p-6">
-              <EmptyState
-                icon={<KeyRound className="h-5 w-5" />}
-                title="No automation API keys yet"
-                description="Create a channel-bound scoped API key above to connect Antigravity or CI workflows."
-              />
-            </div>
-          ) : (
-            <div className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-              {keys.map((k) => (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+            {(
+              [
+                {
+                  platform: "youtube" as const,
+                  heading: "YouTube Channels",
+                  icon: <Tv2 className="h-4 w-4 text-red-500" />,
+                  empty: "No YouTube channels connected",
+                },
+                {
+                  platform: "facebook" as const,
+                  heading: "Facebook Pages",
+                  icon: <Share2 className="h-4 w-4 text-blue-500" />,
+                  empty: "No Facebook Pages connected",
+                },
+                {
+                  platform: "tiktok" as const,
+                  heading: "TikTok Accounts",
+                  icon: <PlaySquare className="h-4 w-4 text-zinc-900 dark:text-zinc-100" />,
+                  empty: "No TikTok accounts connected",
+                },
+              ] as const
+            ).map((group) => {
+              const items = channels.filter((c) => c.platform === group.platform);
+              return (
                 <div
-                  key={k.id}
-                  className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+                  key={group.platform}
+                  className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60"
                 >
-                  <div className="min-w-0 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                        {k.name}
-                      </p>
-                      <code className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-                        {k.keyPrefix}•••
-                      </code>
-                      <Badge
-                        variant={
-                          k.status === "active"
-                            ? "success"
-                            : k.status === "expired"
-                              ? "warning"
-                              : "danger"
-                        }
-                        className="capitalize"
-                      >
-                        {k.status}
-                      </Badge>
+                  <div className="mb-2.5 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      {group.icon}
+                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        {group.heading}
+                      </span>
                     </div>
-
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-                      {k.channel ? (
-                        <span>
-                          Bound to <strong>{k.channel.accountName}</strong> ({k.channel.platform} ·{" "}
-                          {k.channel.language.toUpperCase()})
-                        </span>
-                      ) : (
-                        <span>Channel removed</span>
-                      )}
-                      <span>·</span>
-                      <span>Expires {formatShortDate(k.expiresAt)}</span>
-                      {k.lastUsedAt ? (
-                        <>
-                          <span>·</span>
-                          <span>Last used {formatShortDate(k.lastUsedAt)}</span>
-                        </>
-                      ) : null}
-                    </div>
-
-                    <div className="flex flex-wrap gap-1.5">
-                      {k.scopes.map((s) => (
-                        <code
-                          key={s}
-                          className="rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400"
-                        >
-                          {s === "cloudinary:upload" ? "r2:upload (legacy)" : s}
-                        </code>
-                      ))}
-                    </div>
+                    <Badge variant="neutral">{items.length}</Badge>
                   </div>
-
-                  <div className="shrink-0">
-                    {k.status === "active" ? (
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        disabled={revokingId === k.id}
-                        onClick={() => void handleRevoke(k.id)}
-                      >
-                        {revokingId === k.id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Trash2 className="h-3.5 w-3.5" />
-                        )}
-                        <span>Revoke</span>
-                      </Button>
-                    ) : null}
-                  </div>
+                  {items.length === 0 ? (
+                    <p className="py-3 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {group.empty}
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {items.map((acc) => {
+                        const displayId = acc.channelId || acc.id;
+                        const copyKey = `dest-${acc.id}`;
+                        const isCopied = copiedField === copyKey;
+                        return (
+                          <div
+                            key={acc.id}
+                            className="flex items-center justify-between gap-2 rounded-md border border-zinc-200 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900/70"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                                {acc.accountName}
+                              </p>
+                              <code className="mt-0.5 block truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                                {displayId}
+                              </code>
+                            </div>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              className="shrink-0"
+                              onClick={() => void copyText(copyKey, displayId, "ID copied!")}
+                            >
+                              {isCopied ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-500" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                              <span>{isCopied ? "Copied!" : "Copy ID"}</span>
+                            </Button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-              ))}
-            </div>
-          )}
+              );
+            })}
+          </div>
         </CardContent>
       </Card>
 

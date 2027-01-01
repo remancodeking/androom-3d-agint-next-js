@@ -27,7 +27,7 @@ export async function PATCH(
   const { id } = await context.params;
   await connectDB();
 
-  const doc = await PlatformAccount.findById(id);
+  const doc = await PlatformAccount.findOne({ _id: id, userId: session.sub });
   if (!doc) {
     return NextResponse.json({ error: "Channel not found." }, { status: 404 });
   }

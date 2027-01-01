@@ -32,8 +32,8 @@ export async function POST(request: NextRequest) {
   if (isDatabaseConfigured()) {
     await connectDB();
     const filter = targetChannelId
-      ? { _id: targetChannelId, platform: "tiktok" }
-      : { platform: "tiktok", connected: true };
+      ? { _id: targetChannelId, userId: session.sub, platform: "tiktok" }
+      : { userId: session.sub, platform: "tiktok", connected: true };
     await PlatformAccount.updateMany(filter, {
       $set: { connected: false, avatarUrl: "" },
       $unset: { accessToken: "", refreshToken: "", tokenExpiresAt: "" },

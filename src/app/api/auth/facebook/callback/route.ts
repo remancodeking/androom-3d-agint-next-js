@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { buildAppUrl, getAppUrl, isSecureOrigin } from "@/lib/app-url";
+import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { encryptSecret } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import {
@@ -45,6 +46,12 @@ export async function GET(request: NextRequest) {
     return redirectWith({ error: "Facebook App credentials missing in environment variables." });
   }
 
+  const accessToken = request.cookies.get(ACCESS_COOKIE_NAME)?.value;
+  const session = accessToken ? await verifyAccessToken(accessToken) : null;
+  if (!session?.sub) {
+    return redirectWith({ error: "Your session expired. Please sign in and reconnect Facebook." });
+  }
+
   try {
     const { pages } = await exchangeFacebookCode(code, origin);
 
@@ -56,9 +63,10 @@ export async function GET(request: NextRequest) {
 
     for (const page of pages) {
       await PlatformAccount.findOneAndUpdate(
-        { platform: "facebook", channelId: page.pageId },
+        { userId: session.sub, platform: "facebook", channelId: page.pageId },
         {
           $set: {
+            userId: session.sub,
             platform: "facebook",
             accountName: page.name,
             handle: page.handle,

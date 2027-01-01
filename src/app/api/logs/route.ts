@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
-import { ActivityLog } from "@/models";
+import { ActivityLog, User } from "@/models";
 
 export async function GET(request: NextRequest) {
   const token = request.cookies.get(ACCESS_COOKIE_NAME)?.value;
@@ -22,7 +22,10 @@ export async function GET(request: NextRequest) {
   const source = sp.get("source")?.trim() || "";
   const limit = Math.min(200, Math.max(10, Number(sp.get("limit") || 60)));
 
-  const filter: Record<string, unknown> = {};
+  const dbUser = await User.findById(session.sub).select("role").lean();
+  const isAdmin = dbUser?.role === "admin";
+
+  const filter: Record<string, unknown> = isAdmin ? {} : { userId: session.sub };
   if (channelId && channelId !== "all" && /^[a-f\d]{24}$/i.test(channelId)) {
     filter.channelId = channelId;
   }

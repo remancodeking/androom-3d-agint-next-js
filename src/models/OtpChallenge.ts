@@ -2,6 +2,7 @@ import mongoose, { Schema, type Document, type Model, type Types } from "mongoos
 
 export type OtpActionType =
   | "account_verify"
+  | "password_reset"
   | "delete_video"
   | "disconnect_channel"
   | "create_api_key";
@@ -25,7 +26,7 @@ const OtpChallengeSchema = new Schema<IOtpChallenge>(
     email: { type: String, required: true, lowercase: true, trim: true },
     action: {
       type: String,
-      enum: ["account_verify", "delete_video", "disconnect_channel", "create_api_key"],
+      enum: ["account_verify", "password_reset", "delete_video", "disconnect_channel", "create_api_key"],
       required: true,
       index: true,
     },

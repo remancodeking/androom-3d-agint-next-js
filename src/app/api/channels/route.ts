@@ -4,7 +4,7 @@ import { normalizeChannelSettings } from "@/lib/channel-presets";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import { runBackgroundMaintenance } from "@/lib/token-queue";
 import { ACTIVE_CHANNEL_COOKIE_NAME } from "@/lib/youtube-server";
-import { PlatformAccount } from "@/models";
+import { PlatformAccount, User } from "@/models";
 
 export async function GET(request: NextRequest) {
   const token = request.cookies.get(ACCESS_COOKIE_NAME)?.value;
@@ -26,7 +26,17 @@ export async function GET(request: NextRequest) {
   // Trigger throttled proactive token refresh & auto-cleanup in background (at most once per 10 min)
   void runBackgroundMaintenance(false).catch(() => undefined);
 
-  const docs = await PlatformAccount.find({ connected: true })
+  // One-time safe migration: claim legacy unassigned PlatformAccounts strictly for the primary admin owner.
+  // Regular users NEVER see or claim unassigned records.
+  const dbUser = await User.findById(session.sub).select("role").lean();
+  if (dbUser?.role === "admin") {
+    await PlatformAccount.updateMany(
+      { $or: [{ userId: { $exists: false } }, { userId: null }] },
+      { $set: { userId: session.sub } },
+    ).catch(() => undefined);
+  }
+
+  const docs = await PlatformAccount.find({ userId: session.sub, connected: true })
     .sort({ isDefault: -1, platform: 1, updatedAt: -1 })
     .lean();
 

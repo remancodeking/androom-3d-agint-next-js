@@ -9,7 +9,7 @@ import {
   getFacebookConfig,
   verifyFacebookPageToken,
 } from "@/lib/facebook";
-import { PlatformAccount } from "@/models";
+import { PlatformAccount, User } from "@/models";
 
 export async function GET(request: NextRequest) {
   const token = request.cookies.get(ACCESS_COOKIE_NAME)?.value;
@@ -30,46 +30,44 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(target);
   }
 
-  // Path A: Direct Page Token verification when FACEBOOK_PAGE_ID + FACEBOOK_PAGE_ACCESS_TOKEN are set
-  if (cfg.hasDirectPageToken) {
-    try {
-      const page = await verifyFacebookPageToken(cfg.pageId, cfg.pageAccessToken);
-      if (!isDatabaseConfigured()) {
-        const target = buildAppUrl("/dashboard/facebook", request);
-        target.searchParams.set("error", "MONGODB_URI is not configured.");
-        return NextResponse.redirect(target);
-      }
-
-      await connectDB();
-      await PlatformAccount.findOneAndUpdate(
-        { platform: "facebook", channelId: page.pageId },
-        {
-          $set: {
-            platform: "facebook",
-            accountName: page.name,
-            handle: page.handle,
-            channelId: page.pageId,
-            description: page.about,
-            avatarUrl: page.avatarUrl,
-            bannerUrl: page.bannerUrl,
-            subscriberCount: page.followersCount,
-            connected: true,
-            mode: "direct_post",
-            accessToken: encryptSecret(cfg.pageAccessToken),
-            lastSyncedAt: new Date(),
+  // Path A: Direct Page Token verification ONLY for admin owner when FACEBOOK_PAGE_ID + FACEBOOK_PAGE_ACCESS_TOKEN are set
+  if (cfg.hasDirectPageToken && isDatabaseConfigured()) {
+    await connectDB();
+    const dbUser = await User.findById(session.sub).select("role").lean();
+    if (dbUser?.role === "admin") {
+      try {
+        const page = await verifyFacebookPageToken(cfg.pageId, cfg.pageAccessToken);
+        await PlatformAccount.findOneAndUpdate(
+          { userId: session.sub, platform: "facebook", channelId: page.pageId },
+          {
+            $set: {
+              userId: session.sub,
+              platform: "facebook",
+              accountName: page.name,
+              handle: page.handle,
+              channelId: page.pageId,
+              description: page.about,
+              avatarUrl: page.avatarUrl,
+              bannerUrl: page.bannerUrl,
+              subscriberCount: page.followersCount,
+              connected: true,
+              mode: "direct_post",
+              accessToken: encryptSecret(cfg.pageAccessToken),
+              lastSyncedAt: new Date(),
+            },
           },
-        },
-        { upsert: true, new: true },
-      );
+          { upsert: true, new: true },
+        );
 
-      const dest = buildAppUrl("/dashboard/facebook", request);
-      dest.searchParams.set("connected", "1");
-      return NextResponse.redirect(dest);
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : "Failed to verify Facebook Page token.";
-      const dest = buildAppUrl("/dashboard/facebook", request);
-      dest.searchParams.set("error", msg.slice(0, 180));
-      return NextResponse.redirect(dest);
+        const dest = buildAppUrl("/dashboard/facebook", request);
+        dest.searchParams.set("connected", "1");
+        return NextResponse.redirect(dest);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "Failed to verify Facebook Page token.";
+        const dest = buildAppUrl("/dashboard/facebook", request);
+        dest.searchParams.set("error", msg.slice(0, 180));
+        return NextResponse.redirect(dest);
+      }
     }
   }
 

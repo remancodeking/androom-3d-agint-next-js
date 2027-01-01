@@ -26,21 +26,27 @@ export async function GET(request: NextRequest) {
   }
 
   await connectDB();
-  const cfg = getFacebookConfig(getAppUrl(request));
 
-  const docs = await PlatformAccount.find({ platform: "facebook", connected: true })
+  const docs = await PlatformAccount.find({
+    userId: session.sub,
+    platform: "facebook",
+    connected: true,
+  })
     .select("+accessToken")
     .sort({ isDefault: -1, updatedAt: -1 });
 
-  const matched =
-    docs.find(
-      (d) =>
-        (pageIdParam && (d.channelId === pageIdParam || d._id.toString() === pageIdParam)),
-    ) || docs[0];
+  const matched = pageIdParam
+    ? docs.find((d) => d.channelId === pageIdParam || d._id.toString() === pageIdParam)
+    : docs[0];
 
-  const pageToken =
-    (matched ? decryptSecret(matched.accessToken || "") : "") ||
-    (cfg.hasDirectPageToken ? cfg.pageAccessToken : "");
+  if (pageIdParam && !matched) {
+    return NextResponse.json(
+      { error: "Requested Facebook Page does not belong to your account." },
+      { status: 403 },
+    );
+  }
+
+  const pageToken = matched ? decryptSecret(matched.accessToken || "") : "";
 
   if (!pageToken) {
     return NextResponse.json(

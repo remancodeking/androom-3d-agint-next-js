@@ -23,14 +23,18 @@ export interface YouTubeAuthError {
 }
 
 /**
- * Resolves the requested or active connected YouTube PlatformAccount (supporting unlimited channels).
+ * Resolves the requested or active connected YouTube PlatformAccount strictly scoped to `userId`.
+ * NEVER returns another user's connected channel or OAuth tokens.
  */
 export async function resolveYouTubeAccount(
+  userId: string,
   requestedChannelId?: string | null,
 ): Promise<IPlatformAccount | null> {
+  if (!userId) return null;
   const id = requestedChannelId?.trim();
-  if (id) {
+  if (id && id !== "all") {
     const byId = await PlatformAccount.findOne({
+      userId,
       platform: "youtube",
       connected: true,
       $or: [
@@ -38,10 +42,11 @@ export async function resolveYouTubeAccount(
         { channelId: id },
       ],
     }).select("+accessToken +refreshToken");
-    if (byId) return byId;
+    return byId;
   }
 
   const defaultDoc = await PlatformAccount.findOne({
+    userId,
     platform: "youtube",
     connected: true,
     isDefault: true,
@@ -49,6 +54,7 @@ export async function resolveYouTubeAccount(
   if (defaultDoc) return defaultDoc;
 
   return PlatformAccount.findOne({
+    userId,
     platform: "youtube",
     connected: true,
   })
@@ -82,14 +88,31 @@ export async function requireYouTubeContext(
 
   await connectDB();
 
-  const requestedChannelId =
+  const explicitChannelId =
     channelIdOverride ||
     request.nextUrl.searchParams.get("channelId") ||
     request.headers.get("x-channel-id") ||
-    request.cookies.get(ACTIVE_CHANNEL_COOKIE_NAME)?.value ||
     "";
+  const requestedChannelId =
+    explicitChannelId || request.cookies.get(ACTIVE_CHANNEL_COOKIE_NAME)?.value || "";
 
-  const doc = await resolveYouTubeAccount(requestedChannelId);
+  let doc = await resolveYouTubeAccount(session.sub, requestedChannelId);
+
+  // If user explicitly requested a channelId that does not belong to them, return 403/404 immediately
+  if (explicitChannelId && explicitChannelId !== "all" && !doc) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: "Requested YouTube channel not found or does not belong to your account." },
+        { status: 403 },
+      ),
+    };
+  }
+
+  // If cookie held a stale channelId from another account, fall back cleanly to THIS user's own default channel
+  if (!doc && !explicitChannelId) {
+    doc = await resolveYouTubeAccount(session.sub, "");
+  }
 
   if (!doc || !doc.connected || (!doc.accessToken && !doc.refreshToken)) {
     return {

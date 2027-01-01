@@ -64,11 +64,26 @@ export async function GET(request: NextRequest) {
 
   if (isDatabaseConfigured()) {
     await connectDB();
-    const docs = await PlatformAccount.find({ platform: "facebook", connected: true })
+    const docs = await PlatformAccount.find({
+      userId: session.sub,
+      platform: "facebook",
+      connected: true,
+    })
       .select("+accessToken")
       .sort({ isDefault: -1, updatedAt: -1 });
 
     const isAllMode = requestedId === "all";
+    if (requestedId && !isAllMode && docs.length > 0) {
+      const ownedMatch = docs.find(
+        (d) => d._id.toString() === requestedId || (d.channelId && d.channelId === requestedId),
+      );
+      if (!ownedMatch) {
+        return NextResponse.json(
+          { error: "Requested Facebook Page does not belong to your account." },
+          { status: 403 },
+        );
+      }
+    }
     const targetDocs =
       isAllMode
         ? docs
@@ -90,11 +105,8 @@ export async function GET(request: NextRequest) {
     let hasEngagements28d = false;
 
     for (const doc of targetDocs) {
-      const pageId = doc.channelId || (cfg.pageId || "");
-      const storedToken = decryptSecret(doc.accessToken || "");
-      const pageToken =
-        storedToken ||
-        (cfg.hasDirectPageToken && (!pageId || pageId === cfg.pageId) ? cfg.pageAccessToken : "");
+      const pageId = doc.channelId || "";
+      const pageToken = decryptSecret(doc.accessToken || "");
 
       if (pageId && pageToken) {
         try {
@@ -207,6 +219,7 @@ export async function GET(request: NextRequest) {
         !isAllMode && selectedAccount
           ? {
               $and: [
+                { userId: session.sub },
                 { $or: [{ folder: "facebook" }, { folder: "shared" }, { folder: "all" }] },
                 {
                   $or: [
@@ -217,7 +230,10 @@ export async function GET(request: NextRequest) {
                 },
               ],
             }
-          : { $or: [{ folder: "facebook" }, { folder: "shared" }, { folder: "all" }] };
+          : {
+              userId: session.sub,
+              $or: [{ folder: "facebook" }, { folder: "shared" }, { folder: "all" }],
+            };
 
       const assets = await VideoAsset.find(libQuery).sort({ createdAt: -1 }).limit(40).lean();
 

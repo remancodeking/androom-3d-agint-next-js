@@ -35,7 +35,7 @@ export async function GET(request: NextRequest) {
         request.nextUrl.searchParams.get("channelId") ||
         request.cookies.get(ACTIVE_CHANNEL_COOKIE_NAME)?.value ||
         "";
-      const doc = await resolveYouTubeAccount(requestedId);
+      const doc = await resolveYouTubeAccount(session.sub, requestedId);
       if (doc && doc.connected) {
         account = {
           id: doc._id.toString(),
@@ -88,7 +88,7 @@ export async function DELETE(request: NextRequest) {
 
   if (isDatabaseConfigured()) {
     await connectDB();
-    const doc = await resolveYouTubeAccount(requestedId);
+    const doc = await resolveYouTubeAccount(session.sub, requestedId);
     if (doc) {
       await PlatformAccount.updateOne(
         { _id: doc._id },

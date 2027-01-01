@@ -41,7 +41,7 @@ export async function DELETE(
 
   await connectDB();
 
-  const doc = await PlatformAccount.findById(id);
+  const doc = await PlatformAccount.findOne({ _id: id, userId: session.sub });
   if (!doc) {
     return NextResponse.json({ error: "Channel not found." }, { status: 404 });
   }

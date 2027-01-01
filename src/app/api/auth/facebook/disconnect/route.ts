@@ -32,8 +32,8 @@ export async function POST(request: NextRequest) {
   if (isDatabaseConfigured()) {
     await connectDB();
     const filter = targetChannelId
-      ? { _id: targetChannelId, platform: "facebook" }
-      : { platform: "facebook", connected: true };
+      ? { _id: targetChannelId, userId: session.sub, platform: "facebook" }
+      : { userId: session.sub, platform: "facebook", connected: true };
     await PlatformAccount.updateMany(filter, {
       $set: { connected: false, avatarUrl: "" },
       $unset: { accessToken: "", refreshToken: "", tokenExpiresAt: "" },
