@@ -1004,3 +1004,23 @@ export const r2Storage = {
     });
   },
 };
+
+export async function syncR2PlatformMetadata(options: {
+  publicId: string;
+  platform: "youtube" | "tiktok" | "facebook";
+  status: string;
+  externalId?: string;
+}): Promise<void> {
+  if (!options.publicId || !isR2Configured()) return;
+  const prefix =
+    options.platform === "youtube" ? "yt" : options.platform === "tiktok" ? "tt" : "fb";
+
+  const patch: Record<string, string> = {
+    [`${prefix}_status`]: options.status,
+  };
+  if (options.externalId !== undefined) {
+    patch[`${prefix}_video_id`] = options.externalId || "none";
+  }
+
+  await r2Storage.updateMetadata(options.publicId, patch).catch(() => false);
+}

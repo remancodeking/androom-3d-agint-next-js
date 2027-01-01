@@ -1,4 +1,4 @@
-import { deleteCloudinaryAsset, isCloudinaryConfigured } from "@/lib/cloudinary";
+import { isR2Configured, r2Storage } from "@/lib/r2Storage";
 import { decryptSecret, encryptSecret, isEncryptedSecret } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import { sendAlertEmail } from "@/lib/resend";
@@ -194,8 +194,8 @@ export async function runBackgroundMaintenance(force = false): Promise<{
     else refreshFailed += 1;
   }
 
-  // 2. Auto-Cleanup of heavy Cloudinary MP4 files after 7 or 14 days post-publish
-  if (isCloudinaryConfigured()) {
+  // 2. Auto-Cleanup of heavy Cloudflare R2 MP4 files after 7 or 14 days post-publish
+  if (isR2Configured()) {
     const cleanupChannels = await PlatformAccount.find({
       connected: true,
       "settings.autoCleanupEnabled": true,
@@ -214,7 +214,7 @@ export async function runBackgroundMaintenance(force = false): Promise<{
       }).limit(25);
 
       for (const asset of candidates) {
-        const deleted = await deleteCloudinaryAsset(asset.cloudinaryPublicId, "video");
+        const deleted = await r2Storage.delete(asset.cloudinaryPublicId).catch(() => false);
         if (deleted) {
           asset.cloudinaryCleanedUpAt = new Date();
           asset.cloudinaryPublicId = "";

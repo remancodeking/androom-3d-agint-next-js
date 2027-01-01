@@ -1,12 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import {
-  CLOUDINARY_THUMBNAILS_FOLDER,
-  createSignedUploadParams,
-  getVideoCloudinaryFolder,
-  isCloudinaryConfigured,
-  uploadFileToCloudinary,
-} from "@/lib/cloudinary";
+  getVideoR2Folder,
+  isR2Configured,
+  R2_THUMBNAILS_FOLDER,
+  r2Storage,
+} from "@/lib/r2Storage";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import { VideoAsset, type MediaFolder, type VideoLanguage } from "@/models";
 
@@ -42,7 +41,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  if (!isCloudinaryConfigured()) {
+  if (!isR2Configured()) {
     return NextResponse.json(
       {
         error:
@@ -54,7 +53,7 @@ export async function POST(request: NextRequest) {
 
   const contentType = request.headers.get("content-type") || "";
 
-  // Mode A: JSON — either generate signed browser-to-Cloudinary params OR register uploaded asset in MongoDB
+  // Mode A: JSON — either generate signed browser-to-R2 params OR register uploaded asset in MongoDB
   if (contentType.includes("application/json")) {
     try {
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
@@ -65,10 +64,10 @@ export async function POST(request: NextRequest) {
         const folderKey = normalizeFolder(body.folder);
         const targetFolder =
           resourceType === "image"
-            ? CLOUDINARY_THUMBNAILS_FOLDER
-            : getVideoCloudinaryFolder(folderKey);
+            ? R2_THUMBNAILS_FOLDER
+            : getVideoR2Folder(folderKey);
 
-        const signed = createSignedUploadParams({
+        const signed = r2Storage.createSignedDirectUploadParams({
           folder: targetFolder,
           resourceType,
           tags:
@@ -84,7 +83,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ ok: true, signed });
       }
 
-      // action === "register": persist completed direct Cloudinary upload into MongoDB
+      // action === "register": persist completed direct R2 upload into MongoDB
       if (!isDatabaseConfigured()) {
         return NextResponse.json({ error: "MongoDB is not configured." }, { status: 503 });
       }
@@ -138,7 +137,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: true, id: created._id.toString(), item: created }, { status: 201 });
     } catch (error) {
       console.error("[media/upload JSON] error:", error);
-      const msg = error instanceof Error ? error.message : "Failed to process Cloudinary request.";
+      const msg = error instanceof Error ? error.message : "Failed to process Cloudflare R2 request.";
       return NextResponse.json({ error: msg }, { status: 500 });
     }
   }
@@ -171,11 +170,11 @@ export async function POST(request: NextRequest) {
     }
 
     const videoBuffer = await file.arrayBuffer();
-    const uploadedVideo = await uploadFileToCloudinary({
+    const uploadedVideo = await r2Storage.upload({
       buffer: videoBuffer,
       filename: file.name || "video.mp4",
       mimeType: file.type || "video/mp4",
-      folder: getVideoCloudinaryFolder(folder),
+      folder: getVideoR2Folder(folder),
       resourceType: "video",
       tags: ["androon3d", `folder_${folder}`, "yt_status_not_uploaded"],
       context: { yt_status: "not_uploaded", folder },
@@ -185,11 +184,11 @@ export async function POST(request: NextRequest) {
     let thumbnailPublicId = "";
     if (thumbnail instanceof File && thumbnail.size > 0) {
       const thumbBuffer = await thumbnail.arrayBuffer();
-      const uploadedThumb = await uploadFileToCloudinary({
+      const uploadedThumb = await r2Storage.upload({
         buffer: thumbBuffer,
         filename: thumbnail.name || "thumb.jpg",
         mimeType: thumbnail.type || "image/jpeg",
-        folder: CLOUDINARY_THUMBNAILS_FOLDER,
+        folder: R2_THUMBNAILS_FOLDER,
         resourceType: "image",
         tags: ["androon3d", "thumbnail"],
       });
@@ -227,7 +226,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true, id: created._id.toString(), item: created }, { status: 201 });
   } catch (error) {
     console.error("[media/upload multipart] error:", error);
-    const msg = error instanceof Error ? error.message : "Failed to upload video to Cloudinary.";
+    const msg = error instanceof Error ? error.message : "Failed to upload video to Cloudflare R2.";
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 }

@@ -5,8 +5,7 @@ import {
   computeNextQueueSlot,
   runPreFlightChecks,
 } from "@/lib/channel-presets";
-import { syncCloudinaryPlatformMetadata } from "@/lib/cloudinary";
-import { extractR2Key, isR2AssetUrlOrKey, r2Storage } from "@/lib/r2Storage";
+import { extractR2Key, isR2AssetUrlOrKey, r2Storage, syncR2PlatformMetadata } from "@/lib/r2Storage";
 import { sendAlertEmail } from "@/lib/resend";
 import { ensureFreshChannelToken } from "@/lib/token-queue";
 import { buildCloudinaryShortUrl, ensureShortsHashtag, ensureShortsTag } from "@/lib/utils";
@@ -541,7 +540,7 @@ export async function POST(request: NextRequest) {
     await asset.save();
 
     if (asset.cloudinaryPublicId) {
-      await syncCloudinaryPlatformMetadata({
+      await syncR2PlatformMetadata({
         publicId: asset.cloudinaryPublicId,
         platform: "youtube",
         status: ytSyncStatus,

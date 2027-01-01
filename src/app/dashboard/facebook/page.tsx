@@ -1212,7 +1212,7 @@ function FacebookPageContent() {
                 <CardHeader>
                   <CardTitle>Media Library Queue for Facebook</CardTitle>
                   <CardDescription>
-                    Videos stored in Cloudinary Media Library ready to publish to this Facebook Page.
+                    Videos stored in Cloudflare R2 Media Library ready to publish to this Facebook Page.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="p-0">

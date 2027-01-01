@@ -432,14 +432,14 @@ export function ChannelSettingsModal() {
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                    Auto-Delete Heavy Cloudinary MP4 Files After Publishing
+                    Auto-Delete Heavy Cloudflare R2 MP4 Files After Publishing
                   </span>
                   <Badge variant={autoCleanupEnabled ? "success" : "neutral"}>
                     {autoCleanupEnabled ? "Enabled" : "Off"}
                   </Badge>
                 </div>
                 <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-                  Automatically frees Cloudinary storage by deleting raw MP4 video files after
+                  Automatically frees Cloudflare R2 storage by deleting raw MP4 video files after
                   successful publishing across target platforms. Title, thumbnail, analytics,
                   status, and live platform URLs remain permanently preserved in MongoDB.
                 </p>

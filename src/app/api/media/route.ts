@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
-import { isCloudinaryConfigured } from "@/lib/cloudinary";
+import { isR2Configured } from "@/lib/r2Storage";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import { User, VideoAsset, type IVideoAsset } from "@/models";
 
@@ -161,7 +161,7 @@ export async function GET(request: NextRequest) {
 
   return NextResponse.json({
     ok: true,
-    cloudinaryConfigured: isCloudinaryConfigured(),
+    cloudinaryConfigured: isR2Configured(),
     counts,
     items: filtered,
   });

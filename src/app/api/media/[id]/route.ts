@@ -1,12 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { rejectIfApiKeyRequest } from "@/lib/api-auth";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
-import {
-  CLOUDINARY_THUMBNAILS_FOLDER,
-  deleteCloudinaryAsset,
-  isCloudinaryConfigured,
-} from "@/lib/cloudinary";
-import { r2Storage } from "@/lib/r2Storage";
+import { isR2Configured, R2_THUMBNAILS_FOLDER, r2Storage } from "@/lib/r2Storage";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import { requireOtpIfConfigured } from "@/lib/otp";
 import { ActivityLog, VideoAsset, type MediaFolder, type VideoLanguage } from "@/models";
@@ -107,7 +102,7 @@ export async function PATCH(
 
     // Upload new thumbnail to R2 (androon3d/thumbnails) & delete old thumbnail cleanly
     if (newThumbFile) {
-      if (!isCloudinaryConfigured()) {
+      if (!isR2Configured()) {
         return NextResponse.json(
           { error: "Media storage credentials are not configured." },
           { status: 503 },
@@ -127,7 +122,7 @@ export async function PATCH(
         buffer: thumbBytes,
         filename: newThumbFile.name || "thumbnail.jpg",
         mimeType: newThumbFile.type || "image/jpeg",
-        folder: CLOUDINARY_THUMBNAILS_FOLDER,
+        folder: R2_THUMBNAILS_FOLDER,
         resourceType: "image",
         tags: ["androon3d", "thumbnail"],
       });
@@ -187,11 +182,11 @@ export async function DELETE(
 
   try {
     // Delete video & attached thumbnail from Cloudflare R2
-    if (asset.cloudinaryPublicId) {
-      await deleteCloudinaryAsset(asset.cloudinaryPublicId, "video");
+    if (asset.cloudinaryPublicId && isR2Configured()) {
+      await r2Storage.delete(asset.cloudinaryPublicId).catch(() => false);
     }
-    if (asset.thumbnailPublicId) {
-      await deleteCloudinaryAsset(asset.thumbnailPublicId, "image");
+    if (asset.thumbnailPublicId && isR2Configured()) {
+      await r2Storage.delete(asset.thumbnailPublicId).catch(() => false);
     }
 
     await VideoAsset.deleteOne({ _id: asset._id });

@@ -197,7 +197,6 @@ export default function PublicVideosDashboardPage() {
   const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [migratingToR2, setMigratingToR2] = useState(false);
   const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   // Modals
@@ -562,36 +561,6 @@ export default function PublicVideosDashboardPage() {
     }
   };
 
-  const handleMigrateToR2 = async () => {
-    setMigratingToR2(true);
-    try {
-      const res = await fetch("/api/media/migrate-r2", { method: "POST" });
-      const json = (await res.json().catch(() => ({}))) as {
-        checked?: number;
-        migrated?: number;
-        failed?: number;
-        message?: string;
-        error?: string;
-      };
-      if (!res.ok) {
-        showNotice("error", json.error || "Failed to migrate videos to Cloudflare R2.");
-        return;
-      }
-      showNotice(
-        (json.failed ?? 0) > 0 ? "error" : "success",
-        json.message ||
-          ((json.checked ?? 0) === 0
-            ? "All videos are already stored in Cloudflare R2."
-            : `Migrated ${json.migrated ?? 0} video(s) to Cloudflare R2.`),
-      );
-      await loadAll(data?.profile.id, true);
-    } catch {
-      showNotice("error", "Network error while migrating videos to Cloudflare R2.");
-    } finally {
-      setMigratingToR2(false);
-    }
-  };
-
   const channels = data?.channels ?? [];
   const activeProfile = data?.profile ?? null;
   const videos = data?.videos ?? [];
@@ -672,21 +641,6 @@ export default function PublicVideosDashboardPage() {
             onClick={() => void loadAll(activeProfile?.id, true)}
           >
             <RefreshCw className={cn("h-4 w-4", refreshing && "animate-spin")} />
-          </Button>
-
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={migratingToR2}
-            onClick={() => void handleMigrateToR2()}
-            title="Auto-check and migrate any older Cloudinary videos into Cloudflare R2"
-          >
-            {migratingToR2 ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <CloudUpload className="h-4 w-4" />
-            )}
-            <span>{migratingToR2 ? "Migrating to R2..." : "Check & Migrate to R2"}</span>
           </Button>
 
           <Button

@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { rejectIfApiKeyRequest } from "@/lib/api-auth";
 import { appendDefaultDescription } from "@/lib/channel-presets";
-import { syncCloudinaryPlatformMetadata } from "@/lib/cloudinary";
+import { syncR2PlatformMetadata } from "@/lib/r2Storage";
 import { requireOtpIfConfigured } from "@/lib/otp";
 import {
   parseYouTubeApiError,
@@ -187,7 +187,7 @@ export async function DELETE(
       await matchingAsset.save();
 
       if (matchingAsset.cloudinaryPublicId) {
-        await syncCloudinaryPlatformMetadata({
+        await syncR2PlatformMetadata({
           publicId: matchingAsset.cloudinaryPublicId,
           platform: "youtube",
           status: "deleted",

@@ -34,7 +34,7 @@ interface SignedPayload {
   uploadUrl: string;
 }
 
-function uploadDirectToCloudinary(
+function uploadDirectToR2(
   signed: SignedPayload,
   file: File,
   onProgress?: (pct: number) => void,
@@ -70,14 +70,14 @@ function uploadDirectToCloudinary(
         if (xhr.status >= 200 && xhr.status < 300 && json.secure_url && json.public_id) {
           resolve(json);
         } else {
-          reject(new Error(json.error?.message || `Cloudinary upload failed (HTTP ${xhr.status}).`));
+          reject(new Error(json.error?.message || `Cloudflare R2 upload failed (HTTP ${xhr.status}).`));
         }
       } catch {
-        reject(new Error(`Cloudinary upload failed (HTTP ${xhr.status}).`));
+        reject(new Error(`Cloudflare R2 upload failed (HTTP ${xhr.status}).`));
       }
     };
 
-    xhr.onerror = () => reject(new Error("Network error during Cloudinary upload."));
+    xhr.onerror = () => reject(new Error("Network error during Cloudflare R2 upload."));
     xhr.send(fd);
   });
 }
@@ -189,7 +189,7 @@ export function UploadMediaModal({
 
     setUploading(true);
     setProgress(5);
-    setStageText("Requesting signed Cloudinary upload...");
+    setStageText("Requesting signed Cloudflare R2 upload...");
 
     try {
       const signVideoRes = await fetch("/api/media/upload", {
@@ -202,11 +202,11 @@ export function UploadMediaModal({
         error?: string;
       };
       if (!signVideoRes.ok || !signVideoJson.signed) {
-        throw new Error(signVideoJson.error || "Could not sign Cloudinary video upload.");
+        throw new Error(signVideoJson.error || "Could not sign Cloudflare R2 video upload.");
       }
 
-      setStageText("Uploading video to Cloudinary...");
-      const uploadedVideo = await uploadDirectToCloudinary(
+      setStageText("Uploading video to Cloudflare R2...");
+      const uploadedVideo = await uploadDirectToR2(
         signVideoJson.signed,
         videoFile,
         (pct) => setProgress(Math.min(82, Math.max(8, Math.round(pct * 0.82)))),
@@ -227,7 +227,7 @@ export function UploadMediaModal({
           error?: string;
         };
         if (signThumbRes.ok && signThumbJson.signed) {
-          const uploadedThumb = await uploadDirectToCloudinary(signThumbJson.signed, thumbFile);
+          const uploadedThumb = await uploadDirectToR2(signThumbJson.signed, thumbFile);
           thumbnailUrl = uploadedThumb.secure_url;
           thumbnailPublicId = uploadedThumb.public_id;
         }
@@ -269,7 +269,7 @@ export function UploadMediaModal({
       }
 
       setProgress(100);
-      onUploaded(`Uploaded "${title.trim()}" to Cloudinary & Media Library!`);
+      onUploaded(`Uploaded "${title.trim()}" to Cloudflare R2 & Media Library!`);
       reset();
       onClose();
     } catch (err) {
@@ -289,7 +289,7 @@ export function UploadMediaModal({
       open={open}
       onClose={handleClose}
       title="Upload Video to Media Library"
-      description="Preview your playable video and attached thumbnail before uploading to Cloudinary."
+      description="Preview your playable video and attached thumbnail before uploading to Cloudflare R2."
       className="max-w-2xl"
       footer={
         <>

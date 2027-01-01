@@ -224,7 +224,7 @@ export function PlatformPlaceholderModal({ target, onClose }: PlatformPlaceholde
                 {target.item.title}
               </p>
               <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                Cloudinary URL ready · {target.item.aspectRatio}
+                Cloudflare R2 URL ready · {target.item.aspectRatio}
               </p>
             </div>
             <Badge variant="warning">API Keys Pending</Badge>
@@ -234,8 +234,8 @@ export function PlatformPlaceholderModal({ target, onClose }: PlatformPlaceholde
             <Info className="mt-0.5 h-4 w-4 shrink-0" />
             <p className="leading-relaxed">
               {isTikTok
-                ? "Add TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET in agent-app/.env.local to enable one-click TikTok Inbox Draft or Direct Post uploads from this Cloudinary asset."
-                : "Add FACEBOOK_APP_ID, FACEBOOK_PAGE_ID, and FACEBOOK_PAGE_ACCESS_TOKEN in agent-app/.env.local to publish Reels (9:16) and Page Videos directly from Cloudinary."}
+                ? "Add TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET in agent-app/.env.local to enable one-click TikTok Inbox Draft or Direct Post uploads from this Cloudflare R2 asset."
+                : "Add FACEBOOK_APP_ID, FACEBOOK_PAGE_ID, and FACEBOOK_PAGE_ACCESS_TOKEN in agent-app/.env.local to publish Reels (9:16) and Page Videos directly from Cloudflare R2."}
             </p>
           </div>
         </div>

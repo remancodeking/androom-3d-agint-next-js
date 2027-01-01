@@ -141,7 +141,7 @@ export function UploadVideoModal({
       return;
     }
     if (sourceMode === "url" && !/^https?:\/\//i.test(videoUrl.trim())) {
-      setInlineError("Please enter a valid https:// video URL (e.g. from Cloudinary).");
+      setInlineError("Please enter a valid https:// video URL (e.g. from Cloudflare R2).");
       return;
     }
 
@@ -298,7 +298,7 @@ export function UploadVideoModal({
             )}
           >
             <LinkIcon className="h-3.5 w-3.5" />
-            <span>Import from URL (Cloudinary)</span>
+            <span>Import from URL (Cloudflare R2)</span>
           </button>
         </div>
 
@@ -468,7 +468,7 @@ export function UploadVideoModal({
         ) : (
           <Input
             id="upload-video-url"
-            label="Direct Video URL (Cloudinary / Media Library)"
+            label="Direct Video URL (Cloudflare R2 / Media Library)"
             placeholder="https://res.cloudinary.com/.../video.mp4"
             value={videoUrl}
             onChange={(e) => setVideoUrl(e.target.value)}

@@ -853,7 +853,7 @@ function YouTubePageContent() {
                 <EmptyState
                   icon={<Film className="h-5 w-5" />}
                   title="No videos found on this channel"
-                  description="Upload your first vertical Short or widescreen video directly to YouTube from your device or Cloudinary URL."
+                  description="Upload your first vertical Short or widescreen video directly to YouTube from your device or Cloudflare R2 URL."
                   action={
                     <Button size="sm" onClick={() => setUploadOpen(true)}>
                       <CloudUpload className="h-4 w-4" />
@@ -1588,7 +1588,7 @@ function YouTubePageContent() {
                       Upload Video / Short
                     </p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      MP4 or Cloudinary URL via videos.insert
+                      MP4 or Cloudflare R2 URL via videos.insert
                     </p>
                   </div>
                 </button>

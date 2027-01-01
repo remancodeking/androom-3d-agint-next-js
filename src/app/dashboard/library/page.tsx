@@ -101,8 +101,6 @@ export default function MediaLibraryPage() {
   const thumbInputRef = useRef<HTMLInputElement>(null);
   const [thumbTargetId, setThumbTargetId] = useState<string | null>(null);
   const [thumbUploadingId, setThumbUploadingId] = useState<string | null>(null);
-  const [legacyMigrationCount, setLegacyMigrationCount] = useState<number>(0);
-  const [migratingToR2, setMigratingToR2] = useState(false);
 
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
@@ -139,65 +137,12 @@ export default function MediaLibraryPage() {
     }
   }, [platformTab, statusFilter, langFilter, search]);
 
-  const checkLegacyMigration = useCallback(async () => {
-    try {
-      const res = await fetch("/api/media/migrate-r2", { cache: "no-store" });
-      if (res.ok) {
-        const json = (await res.json()) as { pendingCount?: number };
-        setLegacyMigrationCount(Number(json.pendingCount || 0));
-      }
-    } catch {
-      // Non-fatal
-    }
-  }, []);
-
   useEffect(() => {
     const timer = setTimeout(() => {
       void loadMedia();
     }, search ? 220 : 0);
     return () => clearTimeout(timer);
   }, [loadMedia, search]);
-
-  useEffect(() => {
-    void checkLegacyMigration();
-  }, [checkLegacyMigration]);
-
-  const handleMigrateToR2 = async () => {
-    setMigratingToR2(true);
-    try {
-      const res = await fetch("/api/media/migrate-r2", { method: "POST" });
-      const json = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        checked?: number;
-        migrated?: number;
-        failed?: number;
-        message?: string;
-        error?: string;
-      };
-      if (!res.ok) {
-        pushToast("error", json.error || "Failed to migrate videos to Cloudflare R2.");
-        return;
-      }
-      if ((json.checked ?? 0) === 0) {
-        pushToast("success", json.message || "All videos are already on Cloudflare R2.");
-      } else if ((json.failed ?? 0) > 0) {
-        pushToast(
-          "error",
-          json.message || `Migrated ${json.migrated ?? 0}, failed ${json.failed ?? 0}.`,
-        );
-      } else {
-        pushToast(
-          "success",
-          json.message || `Migrated ${json.migrated ?? 0} video(s) to Cloudflare R2!`,
-        );
-      }
-      await Promise.all([loadMedia(), checkLegacyMigration()]);
-    } catch {
-      pushToast("error", "Network error while migrating videos to Cloudflare R2.");
-    } finally {
-      setMigratingToR2(false);
-    }
-  };
 
   const handleThumbReplace = async (file: File) => {
     if (!thumbTargetId) return;
@@ -305,67 +250,12 @@ export default function MediaLibraryPage() {
           <Badge variant={cloudinaryReady ? "success" : "warning"}>
             {cloudinaryReady ? "Cloudflare R2 Connected" : "Cloudflare R2 Keys Missing"}
           </Badge>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => void handleMigrateToR2()}
-            disabled={migratingToR2}
-            className={
-              legacyMigrationCount > 0
-                ? "border-amber-400 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25"
-                : undefined
-            }
-            title="Auto-check and migrate any older Cloudinary videos & thumbnails into Cloudflare R2"
-          >
-            {migratingToR2 ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <CloudUpload className="h-4 w-4" />
-            )}
-            <span>
-              {migratingToR2
-                ? "Migrating to R2..."
-                : legacyMigrationCount > 0
-                  ? `Migrate to R2 (${legacyMigrationCount})`
-                  : "Check & Migrate to R2"}
-            </span>
-          </Button>
           <Button size="sm" onClick={() => setUploadOpen(true)} disabled={!cloudinaryReady}>
             <Plus className="h-4 w-4" />
             <span>Upload Video</span>
           </Button>
         </div>
       </div>
-
-      {/* Temporary Legacy Cloudinary -> Cloudflare R2 Migration Banner */}
-      {legacyMigrationCount > 0 ? (
-        <div className="flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50/90 p-3.5 sm:flex-row sm:items-center sm:justify-between dark:border-amber-500/40 dark:bg-amber-500/10">
-          <div className="flex items-start gap-2.5">
-            <CloudUpload className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-            <div className="text-xs">
-              <p className="font-semibold text-amber-900 dark:text-amber-200">
-                {legacyMigrationCount} legacy Cloudinary video{legacyMigrationCount === 1 ? "" : "s"} found
-              </p>
-              <p className="text-amber-800/80 dark:text-amber-300/80">
-                Click once to automatically transfer all older Cloudinary videos &amp; thumbnails into your Cloudflare R2 bucket and update database URLs.
-              </p>
-            </div>
-          </div>
-          <Button
-            size="sm"
-            onClick={() => void handleMigrateToR2()}
-            disabled={migratingToR2}
-            className="shrink-0"
-          >
-            {migratingToR2 ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <CloudUpload className="h-4 w-4" />
-            )}
-            <span>{migratingToR2 ? "Migrating to R2..." : `Migrate All to R2 (${legacyMigrationCount})`}</span>
-          </Button>
-        </div>
-      ) : null}
 
       {/* Folder / Platform Tabs with Live Counts */}
       <Tabs<PlatformTab>
@@ -530,7 +420,7 @@ export default function MediaLibraryPage() {
                           variant="ghost"
                           size="icon"
                           className="h-7 w-7 text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10"
-                          title="Delete from Cloudinary & Library"
+                          title="Delete from Cloudflare R2 & Library"
                           onClick={() => setDeletingItem(item)}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -563,26 +453,8 @@ export default function MediaLibraryPage() {
                     </p>
                   </div>
 
-                  {/* Direct Action Buttons: Move to R2 (if legacy) + Upload to Public + YouTube Video/Short + TikTok/Facebook */}
+                  {/* Direct Action Buttons: Upload to Public + YouTube Video/Short + TikTok/Facebook */}
                   <div className="space-y-1.5 border-t border-zinc-100 pt-3 dark:border-zinc-800/80">
-                    {/cloudinary\.com/i.test(item.cloudinaryUrl || "") ||
-                    /cloudinary\.com/i.test(item.thumbnailUrl || "") ? (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={migratingToR2}
-                        onClick={() => void handleMigrateToR2()}
-                        className="w-full border-amber-400 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25"
-                      >
-                        {migratingToR2 ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-                        ) : (
-                          <CloudUpload className="h-3.5 w-3.5 shrink-0" />
-                        )}
-                        <span>{migratingToR2 ? "Migrating to R2..." : "Move to Cloudflare R2"}</span>
-                      </Button>
-                    ) : null}
-
                     <Button
                       size="sm"
                       variant="primary"
@@ -701,8 +573,8 @@ export default function MediaLibraryPage() {
         onClose={() => !deleteBusy && setDeletingItem(null)}
         action="delete_video"
         targetId={deletingItem?.id || ""}
-        title="Delete Video from Cloudinary & Library?"
-        description={`Verify 6-digit Email OTP to permanently delete "${deletingItem?.title || ""}" from Cloudinary & MongoDB.`}
+        title="Delete Video from Cloudflare R2 & Library?"
+        description={`Verify 6-digit Email OTP to permanently delete "${deletingItem?.title || ""}" from Cloudflare R2 & MongoDB.`}
         confirmLabel="Verify & Delete"
         danger
         onVerified={handleDeleteWithOtp}

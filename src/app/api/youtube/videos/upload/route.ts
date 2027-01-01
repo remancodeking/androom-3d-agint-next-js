@@ -1,7 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { applyChannelMetadataPresets, runPreFlightChecks } from "@/lib/channel-presets";
-import { syncCloudinaryPlatformMetadata } from "@/lib/cloudinary";
-import { extractR2Key, isR2AssetUrlOrKey, r2Storage } from "@/lib/r2Storage";
+import { extractR2Key, isR2AssetUrlOrKey, r2Storage, syncR2PlatformMetadata } from "@/lib/r2Storage";
 import {
   buildCloudinaryShortUrl,
   ensureShortsHashtag,
@@ -233,7 +232,7 @@ export async function POST(request: NextRequest) {
         mediaAsset.platformStatus.youtube.lastUpdatedAt = new Date();
         await mediaAsset.save();
         if (mediaAsset.cloudinaryPublicId) {
-          await syncCloudinaryPlatformMetadata({
+          await syncR2PlatformMetadata({
             publicId: mediaAsset.cloudinaryPublicId,
             platform: "youtube",
             status: "failed",
@@ -406,7 +405,7 @@ export async function POST(request: NextRequest) {
       await mediaAsset.save();
 
       if (mediaAsset.cloudinaryPublicId) {
-        await syncCloudinaryPlatformMetadata({
+        await syncR2PlatformMetadata({
           publicId: mediaAsset.cloudinaryPublicId,
           platform: "youtube",
           status: ytSyncStatus,

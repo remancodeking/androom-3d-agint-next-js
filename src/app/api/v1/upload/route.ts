@@ -2,11 +2,11 @@ import { NextResponse, type NextRequest } from "next/server";
 import { authenticateApiKey, resolveExplicitTargetId } from "@/lib/api-auth";
 import { applyChannelMetadataPresets, runPreFlightChecks } from "@/lib/channel-presets";
 import {
-  CLOUDINARY_THUMBNAILS_FOLDER,
-  getVideoCloudinaryFolder,
-  isCloudinaryConfigured,
-  uploadFileToCloudinary,
-} from "@/lib/cloudinary";
+  getVideoR2Folder,
+  isR2Configured,
+  R2_THUMBNAILS_FOLDER,
+  r2Storage,
+} from "@/lib/r2Storage";
 import { sendAlertEmail } from "@/lib/resend";
 import {
   ActivityLog,
@@ -228,7 +228,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  if (!isCloudinaryConfigured()) {
+  if (!isR2Configured()) {
     return NextResponse.json(
       { error: "Cloudflare R2 credentials are not configured on the server." },
       { status: 503 },
@@ -272,20 +272,20 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: msg, job_id: jobId }, { status: 400 });
   }
 
-  // Up to 3 automatic retries for Cloudinary transfer
+  // Up to 3 automatic retries for Cloudflare R2 transfer
   let lastError = "";
-  let uploadedVideo: Awaited<ReturnType<typeof uploadFileToCloudinary>> | null = null;
+  let uploadedVideo: Awaited<ReturnType<typeof r2Storage.upload>> | null = null;
   for (let attempt = 1; attempt <= 3; attempt++) {
     job.attempts = attempt;
     await job.save();
     try {
-      uploadedVideo = await uploadFileToCloudinary({
+      uploadedVideo = await r2Storage.upload({
         buffer: videoBytes,
         filename,
         mimeType,
-        folder: getVideoCloudinaryFolder(folder),
+        folder: getVideoR2Folder(folder),
         resourceType: "video",
-        tags: ["agent-studio", channel.platform, resolvedLang],
+        tags: ["vidbrix", channel.platform, resolvedLang],
         context: {
           channel_id: channel._id.toString(),
           language: resolvedLang,
@@ -328,13 +328,13 @@ export async function POST(request: NextRequest) {
   let thumbnailPublicId = "";
   if (thumbFile) {
     try {
-      const uploadedThumb = await uploadFileToCloudinary({
+      const uploadedThumb = await r2Storage.upload({
         buffer: await thumbFile.arrayBuffer(),
         filename: thumbFile.name || "thumb.jpg",
         mimeType: thumbFile.type || "image/jpeg",
-        folder: CLOUDINARY_THUMBNAILS_FOLDER,
+        folder: R2_THUMBNAILS_FOLDER,
         resourceType: "image",
-        tags: ["agent-studio", "thumbnail"],
+        tags: ["vidbrix", "thumbnail"],
       });
       thumbnailUrl = uploadedThumb.secureUrl;
       thumbnailPublicId = uploadedThumb.publicId;
