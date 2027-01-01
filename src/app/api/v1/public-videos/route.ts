@@ -237,9 +237,15 @@ export async function POST(request: NextRequest) {
     targetChannel = matched;
   }
 
-  // Optional Media Library asset lookup (strictly owned by API key creator)
+  // Optional Media Library asset lookup (strictly owned by API key creator, or legacy unassigned for admin)
+  const ownerRole = (await User.findById(ownerId).select("role").lean())?.role;
+  const assetOwnerFilter =
+    ownerRole === "admin"
+      ? { $or: [{ userId: ownerId }, { userId: null }, { userId: { $exists: false } }] }
+      : { userId: ownerId };
+
   if (assetId && /^[a-f\d]{24}$/i.test(assetId)) {
-    const asset = await VideoAsset.findOne({ _id: assetId, userId: ownerId }).lean();
+    const asset = await VideoAsset.findOne({ $and: [{ _id: assetId }, assetOwnerFilter] }).lean();
     if (!asset) {
       return NextResponse.json(
         { error: "Specified `asset_id` was not found in your Media Library." },
@@ -253,6 +259,18 @@ export async function POST(request: NextRequest) {
     if (!durationSec && asset.durationSec) durationSec = asset.durationSec;
     if (!aspectRatio && (asset.aspectRatio === "9:16" || asset.aspectRatio === "16:9")) {
       aspectRatio = asset.aspectRatio;
+    }
+  } else if (r2VideoKey && !thumbnailR2Key && !thumbnailUrl && !thumbFile) {
+    // Auto-attach thumbnail from matching Media Library asset if one exists
+    const matchingAsset = await VideoAsset.findOne({
+      $and: [{ cloudinaryPublicId: r2VideoKey }, assetOwnerFilter],
+    })
+      .select("thumbnailPublicId thumbnailUrl durationSec aspectRatio")
+      .lean();
+    if (matchingAsset) {
+      if (matchingAsset.thumbnailPublicId) thumbnailR2Key = matchingAsset.thumbnailPublicId;
+      if (matchingAsset.thumbnailUrl) thumbnailUrl = matchingAsset.thumbnailUrl;
+      if (!durationSec && matchingAsset.durationSec) durationSec = matchingAsset.durationSec;
     }
   }
 
@@ -417,4 +435,89 @@ export async function POST(request: NextRequest) {
     },
     { status: 201 },
   );
+}
+
+/**
+ * PATCH /api/v1/public-videos
+ * Updates an existing owned Vidbrix Public Video (e.g. attach `r2_thumbnail_key`, update `title`, `article_html`, or `status`).
+ * Requires API key scope: `vidbrix:publish`.
+ */
+export async function PATCH(request: NextRequest) {
+  const auth = await authenticateApiKey(request, "vidbrix:publish");
+  if (!auth.ok) return auth.response;
+
+  const ownerId = auth.apiKey.createdBy.toString();
+  const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+  const id = String(body.id || body.video_id || "").trim();
+  const slug = String(body.slug || "").trim().toLowerCase();
+
+  if (!id && !slug) {
+    return NextResponse.json(
+      { error: "Provide `id` or `slug` of the Vidbrix public video to update." },
+      { status: 400 },
+    );
+  }
+
+  const query =
+    id && /^[a-f\d]{24}$/i.test(id)
+      ? { _id: id, userId: ownerId }
+      : { slug, userId: ownerId };
+
+  const video = await PublicVideo.findOne(query);
+  if (!video) {
+    return NextResponse.json(
+      { error: "Public video not found or does not belong to this API key owner." },
+      { status: 404 },
+    );
+  }
+
+  if (typeof body.title === "string" && body.title.trim()) {
+    video.title = body.title.trim();
+  }
+  if (typeof body.article_html === "string" || typeof body.articleContent === "string") {
+    const raw = String(body.article_html ?? body.articleContent ?? "");
+    video.articleContent = sanitizeArticleHtml(raw);
+  }
+  if (typeof body.r2_thumbnail_key === "string" && body.r2_thumbnail_key.trim()) {
+    const key = body.r2_thumbnail_key.trim();
+    video.thumbnailR2Key = key;
+    video.thumbnailUrl = `/api/public/media?key=${encodeURIComponent(key)}`;
+  } else if (typeof body.thumbnail_url === "string" && body.thumbnail_url.trim()) {
+    const tUrl = body.thumbnail_url.trim();
+    video.thumbnailUrl = tUrl;
+    if (isR2AssetUrlOrKey(tUrl)) {
+      video.thumbnailR2Key = extractR2Key(tUrl) || video.thumbnailR2Key;
+    }
+  }
+  if (typeof body.r2_video_key === "string" && body.r2_video_key.trim()) {
+    const vKey = body.r2_video_key.trim();
+    video.r2VideoKey = vKey;
+    video.videoUrl = `/api/public/media?key=${encodeURIComponent(vKey)}`;
+  }
+  if (body.status === "published" || body.status === "draft" || body.status === "unlisted") {
+    video.status = body.status;
+    video.isPublic = body.status === "published";
+  }
+
+  if (video.status === "published" && !hasMeaningfulArticleContent(video.articleContent || "")) {
+    return NextResponse.json(
+      { error: "Companion article content is required before publishing." },
+      { status: 400 },
+    );
+  }
+
+  await video.save();
+
+  return NextResponse.json({
+    ok: true,
+    video: {
+      id: video._id.toString(),
+      slug: video.slug,
+      title: video.title,
+      status: video.status,
+      thumbnail_r2_key: video.thumbnailR2Key || null,
+      thumbnail_url: video.thumbnailUrl || null,
+      watch_url: `${SITE_CONFIG.siteUrl}/${video.videoType === "short" ? "shorts" : "watch"}/${video.slug}`,
+    },
+  });
 }

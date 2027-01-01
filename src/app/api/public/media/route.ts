@@ -41,6 +41,7 @@ async function isKeyAuthorizedForRequest(request: NextRequest, key: string): Pro
       { thumbnailR2Key: key },
       ...patterns.map((p) => ({ videoUrl: p })),
       ...patterns.map((p) => ({ thumbnailUrl: p })),
+      ...patterns.map((p) => ({ articleContent: p })),
     ],
   });
   if (publicVideoMatch) return true;
