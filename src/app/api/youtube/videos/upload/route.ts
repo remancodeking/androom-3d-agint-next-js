@@ -52,6 +52,8 @@ export async function POST(request: NextRequest) {
     const explicitPlaylistId = String(formData.get("playlistId") || "").trim();
     const rawChecklistJson = String(formData.get("postUploadChecklist") || "").trim();
     const thumbnail = formData.get("thumbnail");
+    const formThumbnailUrl = String(formData.get("thumbnailUrl") || "").trim();
+    const formThumbnailR2Key = String(formData.get("thumbnailR2Key") || "").trim();
 
     // If mediaAssetId is provided (Media Library import), load VideoAsset from MongoDB
     let mediaAsset: IVideoAsset | null = null;
@@ -291,15 +293,19 @@ export async function POST(request: NextRequest) {
             thumbnailWarning = `Video uploaded, but custom thumbnail failed: ${thumbRes.error}`;
           }
         }
-      } else if (mediaAsset?.thumbnailUrl || mediaAsset?.thumbnailPublicId) {
+      } else if (
+        formThumbnailUrl ||
+        formThumbnailR2Key ||
+        mediaAsset?.thumbnailUrl ||
+        mediaAsset?.thumbnailPublicId
+      ) {
         try {
           let thumbBytes: ArrayBuffer | null = null;
           let mime = "image/jpeg";
-          const thumbR2Key = isR2AssetUrlOrKey(
-            mediaAsset.thumbnailUrl,
-            mediaAsset.thumbnailPublicId,
-          )
-            ? extractR2Key(mediaAsset.thumbnailPublicId || mediaAsset.thumbnailUrl)
+          const effectiveThumbUrl = formThumbnailUrl || mediaAsset?.thumbnailUrl || "";
+          const effectiveThumbKey = formThumbnailR2Key || mediaAsset?.thumbnailPublicId || "";
+          const thumbR2Key = isR2AssetUrlOrKey(effectiveThumbUrl, effectiveThumbKey)
+            ? extractR2Key(effectiveThumbKey || effectiveThumbUrl)
             : null;
 
           if (thumbR2Key && r2Storage.isConfigured()) {
@@ -309,8 +315,8 @@ export async function POST(request: NextRequest) {
               obj.buffer.byteOffset,
               obj.buffer.byteOffset + obj.buffer.byteLength,
             ) as ArrayBuffer;
-          } else if (mediaAsset.thumbnailUrl && /^https?:\/\//i.test(mediaAsset.thumbnailUrl)) {
-            const thumbFetch = await fetch(mediaAsset.thumbnailUrl);
+          } else if (effectiveThumbUrl && /^https?:\/\//i.test(effectiveThumbUrl)) {
+            const thumbFetch = await fetch(effectiveThumbUrl);
             if (thumbFetch.ok) {
               mime = thumbFetch.headers.get("content-type")?.split(";")[0] || "image/jpeg";
               thumbBytes = await thumbFetch.arrayBuffer();

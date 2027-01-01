@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
+import { hasMeaningfulArticleContent, sanitizeArticleHtml } from "@/lib/html-sanitizer";
 import {
   estimateReadingMinutes,
   extractArticleSnippet,
@@ -246,6 +247,13 @@ export async function POST(request: NextRequest) {
 
   const status: PublicVideoStatus =
     body?.status === "published" || body?.status === "unlisted" ? body.status : "draft";
+  const sanitizedArticle = sanitizeArticleHtml(body?.articleContent || "");
+  if (status === "published" && !hasMeaningfulArticleContent(sanitizedArticle)) {
+    return NextResponse.json(
+      { error: "Companion article content is required before publishing a public video." },
+      { status: 400 },
+    );
+  }
   const videoType: PublicVideoType = body?.videoType === "short" ? "short" : "video";
   const aspectRatio: PublicAspectRatio =
     body?.aspectRatio === "9:16" || body?.aspectRatio === "1:1" || body?.aspectRatio === "16:9"
@@ -286,7 +294,7 @@ export async function POST(request: NextRequest) {
     profileId: profile._id,
     slug,
     title,
-    articleContent: body?.articleContent || "",
+    articleContent: sanitizedArticle,
     videoType,
     aspectRatio,
     r2VideoKey,

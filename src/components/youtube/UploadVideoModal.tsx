@@ -4,8 +4,8 @@ import {
   AlertCircle,
   CloudUpload,
   Eye,
+  FolderSearch,
   Image as ImageIcon,
-  Link as LinkIcon,
   Loader2,
   Play,
   Smartphone,
@@ -14,7 +14,8 @@ import {
 } from "lucide-react";
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
-import { Button, Input, Modal, Select, Textarea } from "@/components/ui";
+import { MediaPickerModal, type SelectedR2Media } from "@/components/shared/MediaPickerModal";
+import { Button, Input, Modal, Select } from "@/components/ui";
 import { cn, formatDuration, isRtlText } from "@/lib/utils";
 import { formatBytes, YOUTUBE_CATEGORIES } from "./constants";
 
@@ -34,13 +35,15 @@ export function UploadVideoModal({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const thumbInputRef = useRef<HTMLInputElement>(null);
 
-  const [sourceMode, setSourceMode] = useState<"file" | "url">("file");
+  const [sourceMode, setSourceMode] = useState<"file" | "r2">("file");
   const [file, setFile] = useState<File | null>(null);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState<string | null>(null);
   const [fileDurationSec, setFileDurationSec] = useState<number | null>(null);
   const [fileOrientation, setFileOrientation] = useState<"short" | "long" | null>(null);
   const [dragActive, setDragActive] = useState(false);
-  const [videoUrl, setVideoUrl] = useState("");
+  const [selectedR2Video, setSelectedR2Video] = useState<SelectedR2Media | null>(null);
+  const [selectedR2Thumb, setSelectedR2Thumb] = useState<SelectedR2Media | null>(null);
+  const [pickerMode, setPickerMode] = useState<"video" | "image" | null>(null);
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -72,7 +75,9 @@ export function UploadVideoModal({
     setVideoPreviewUrl(null);
     setFileDurationSec(null);
     setFileOrientation(null);
-    setVideoUrl("");
+    setSelectedR2Video(null);
+    setSelectedR2Thumb(null);
+    setPickerMode(null);
     setTitle("");
     setDescription("");
     setTags("");
@@ -125,6 +130,7 @@ export function UploadVideoModal({
       return;
     }
     setThumbnail(picked);
+    setSelectedR2Thumb(null);
     setThumbPreview(URL.createObjectURL(picked));
   };
 
@@ -140,16 +146,16 @@ export function UploadVideoModal({
       setInlineError("Please select an MP4/MOV/WebM video file to upload.");
       return;
     }
-    if (sourceMode === "url" && !/^https?:\/\//i.test(videoUrl.trim())) {
-      setInlineError("Please enter a valid https:// video URL (e.g. from Cloudflare R2).");
+    if (sourceMode === "r2" && !selectedR2Video) {
+      setInlineError("Please select a video from your Cloudflare R2 Media Library.");
       return;
     }
 
     const fd = new FormData();
     if (sourceMode === "file" && file) {
       fd.append("file", file);
-    } else {
-      fd.append("videoUrl", videoUrl.trim());
+    } else if (selectedR2Video) {
+      fd.append("videoUrl", selectedR2Video.url);
     }
     fd.append("title", title.trim());
     fd.append("description", description.trim());
@@ -158,7 +164,12 @@ export function UploadVideoModal({
     fd.append("privacyStatus", publishAt ? "private" : privacyStatus);
     if (publishAt) fd.append("publishAt", publishAt);
     fd.append("selfDeclaredMadeForKids", String(madeForKids));
-    if (thumbnail) fd.append("thumbnail", thumbnail);
+    if (thumbnail) {
+      fd.append("thumbnail", thumbnail);
+    } else if (selectedR2Thumb) {
+      fd.append("thumbnailUrl", selectedR2Thumb.url);
+      fd.append("thumbnailR2Key", selectedR2Thumb.r2Key);
+    }
 
     setUploading(true);
     setUploadProgress(5);
@@ -270,8 +281,8 @@ export function UploadVideoModal({
           </div>
         ) : null}
 
-        {/* Source Switcher: Device File vs Media URL */}
-        <div className="flex items-center gap-2">
+        {/* Source Switcher: Device File vs Cloudflare R2 Media Library */}
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setSourceMode("file")}
@@ -288,17 +299,17 @@ export function UploadVideoModal({
           </button>
           <button
             type="button"
-            onClick={() => setSourceMode("url")}
+            onClick={() => setSourceMode("r2")}
             disabled={uploading}
             className={cn(
               "inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer",
-              sourceMode === "url"
+              sourceMode === "r2"
                 ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
                 : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400",
             )}
           >
-            <LinkIcon className="h-3.5 w-3.5" />
-            <span>Import from URL (Cloudflare R2)</span>
+            <FolderSearch className="h-3.5 w-3.5" />
+            <span>Select from Media Library (R2)</span>
           </button>
         </div>
 
@@ -466,14 +477,105 @@ export function UploadVideoModal({
             )}
           </div>
         ) : (
-          <Input
-            id="upload-video-url"
-            label="Direct Video URL (Cloudflare R2 / Media Library)"
-            placeholder="https://res.cloudinary.com/.../video.mp4"
-            value={videoUrl}
-            onChange={(e) => setVideoUrl(e.target.value)}
-            disabled={uploading}
-          />
+          <div className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-900/50">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs">
+                <p className="font-semibold text-zinc-900 dark:text-zinc-100">
+                  Cloudflare R2 Media Library
+                </p>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Pick a video and optional thumbnail directly from your R2 storage — no manual URL pasting needed.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={uploading}
+                  onClick={() => setPickerMode("video")}
+                >
+                  <FolderSearch className="h-3.5 w-3.5" />
+                  <span>{selectedR2Video ? "Change Video" : "Select Video from Media Library"}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={uploading}
+                  onClick={() => setPickerMode("image")}
+                >
+                  <ImageIcon className="h-3.5 w-3.5" />
+                  <span>
+                    {selectedR2Thumb || thumbPreview
+                      ? "Change Thumbnail"
+                      : "Select Thumbnail from Media Library"}
+                  </span>
+                </Button>
+              </div>
+            </div>
+
+            {selectedR2Video ? (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="overflow-hidden rounded-lg border border-zinc-200 bg-black dark:border-zinc-800">
+                  <video
+                    src={selectedR2Video.url}
+                    poster={selectedR2Thumb?.url || thumbPreview || selectedR2Video.thumbnailUrl || undefined}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="aspect-video w-full object-contain"
+                  />
+                  <div className="flex items-center justify-between gap-2 border-t border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 text-[11px] text-zinc-300">
+                    <span className="truncate">{selectedR2Video.title}</span>
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => setSelectedR2Video(null)}
+                      className="text-red-400 hover:text-red-300 cursor-pointer"
+                      aria-label="Remove selected R2 video"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-col justify-between rounded-lg border border-zinc-200 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-950">
+                  {selectedR2Thumb?.url || thumbPreview || selectedR2Video.thumbnailUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={selectedR2Thumb?.url || thumbPreview || selectedR2Video.thumbnailUrl}
+                      alt="Selected thumbnail preview"
+                      className="aspect-video w-full rounded object-cover"
+                    />
+                  ) : (
+                    <div className="flex aspect-video flex-col items-center justify-center rounded bg-zinc-50 text-center dark:bg-zinc-900">
+                      <ImageIcon className="h-5 w-5 text-zinc-400" />
+                      <p className="mt-1 text-[11px] text-zinc-500">No custom thumbnail selected</p>
+                    </div>
+                  )}
+                  <p className="mt-2 truncate font-mono text-[10px] text-zinc-500">
+                    Key: {selectedR2Video.r2Key}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => setPickerMode("video")}
+                className="flex w-full flex-col items-center justify-center rounded-lg border border-dashed border-zinc-300 bg-white px-4 py-6 text-center transition-colors hover:border-zinc-400 cursor-pointer dark:border-zinc-700 dark:bg-zinc-950/60 dark:hover:border-zinc-600"
+              >
+                <FolderSearch className="h-6 w-6 text-zinc-400" />
+                <p className="mt-2 text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                  Click to open Cloudflare R2 Media Library
+                </p>
+                <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Search and pick any uploaded Video or Short with live preview
+                </p>
+              </button>
+            )}
+          </div>
         )}
 
         {/* Title */}
@@ -602,10 +704,10 @@ export function UploadVideoModal({
               onChange={(e) => handleThumbChange(e.target.files?.[0] || null)}
             />
             <div className="flex items-center gap-2.5 min-w-0">
-              {thumbPreview ? (
+              {thumbPreview || selectedR2Thumb?.url ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
-                  src={thumbPreview}
+                  src={thumbPreview || selectedR2Thumb?.url}
                   alt="Thumbnail preview"
                   className="h-9 w-14 shrink-0 rounded object-cover"
                 />
@@ -614,30 +716,49 @@ export function UploadVideoModal({
               )}
               <div className="min-w-0">
                 <p className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                  {thumbnail ? thumbnail.name : "Custom Thumbnail"}
+                  {thumbnail
+                    ? thumbnail.name
+                    : selectedR2Thumb
+                      ? selectedR2Thumb.title
+                      : "Custom Thumbnail"}
                 </p>
-                <p className="text-[10px] text-zinc-500">Optional JPG/PNG ≤ 2 MB</p>
+                <p className="text-[10px] text-zinc-500">Device or Cloudflare R2 ≤ 2 MB</p>
               </div>
             </div>
-            {thumbnail ? (
+            {thumbnail || selectedR2Thumb ? (
               <Button
                 variant="ghost"
                 size="icon"
                 className="h-7 w-7"
                 disabled={uploading}
-                onClick={() => handleThumbChange(null)}
+                onClick={() => {
+                  handleThumbChange(null);
+                  setSelectedR2Thumb(null);
+                }}
               >
                 <X className="h-3.5 w-3.5" />
               </Button>
             ) : (
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={uploading}
-                onClick={() => thumbInputRef.current?.click()}
-              >
-                Choose
-              </Button>
+              <div className="flex items-center gap-1 shrink-0">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={uploading}
+                  onClick={() => setPickerMode("image")}
+                >
+                  R2
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={uploading}
+                  onClick={() => thumbInputRef.current?.click()}
+                >
+                  File
+                </Button>
+              </div>
             )}
           </div>
         </div>
@@ -660,6 +781,30 @@ export function UploadVideoModal({
           </div>
         ) : null}
       </form>
+
+      <MediaPickerModal
+        open={pickerMode !== null}
+        onClose={() => setPickerMode(null)}
+        accept={pickerMode === "image" ? "image" : "video"}
+        defaultFilter={pickerMode === "image" ? "image" : "video"}
+        title={
+          pickerMode === "image"
+            ? "Select Thumbnail from Cloudflare R2"
+            : "Select Video from Cloudflare R2 Media Library"
+        }
+        confirmLabel={pickerMode === "image" ? "Use Thumbnail" : "Use Video"}
+        onSelect={(media) => {
+          if (pickerMode === "image") {
+            handleThumbChange(null);
+            setSelectedR2Thumb(media);
+          } else {
+            setSelectedR2Video(media);
+            if (!title.trim() && media.title) {
+              setTitle(media.title.slice(0, 100));
+            }
+          }
+        }}
+      />
     </Modal>
   );
 }

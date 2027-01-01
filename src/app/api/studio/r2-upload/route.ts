@@ -19,6 +19,7 @@ const VALID_KINDS = new Set<ChannelR2AssetKind>([
   "video",
   "short",
   "thumbnail",
+  "article_image",
   "asset",
 ]);
 
@@ -141,7 +142,7 @@ export async function POST(request: NextRequest) {
     const resourceType: "video" | "image" | "raw" =
       kind === "video" || kind === "short"
         ? "video"
-        : kind === "logo" || kind === "banner" || kind === "thumbnail"
+        : kind === "logo" || kind === "banner" || kind === "thumbnail" || kind === "article_image"
           ? "image"
           : "raw";
 

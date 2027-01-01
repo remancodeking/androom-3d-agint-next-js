@@ -33,6 +33,7 @@ export type ChannelR2AssetKind =
   | "video"
   | "short"
   | "thumbnail"
+  | "article_image"
   | "asset";
 
 const MAX_VIDEO_BYTES = 500 * 1024 * 1024; // 500 MB
@@ -204,6 +205,7 @@ export function sanitizeChannelFolderSegment(folder: string): string {
  *   channels/{channel_folder}/videos
  *   channels/{channel_folder}/shorts
  *   channels/{channel_folder}/thumbnails
+ *   channels/{channel_folder}/articles/images
  *   channels/{channel_folder}/assets
  */
 export function getChannelR2Folder(
@@ -222,6 +224,8 @@ export function getChannelR2Folder(
       return `channels/${safeChannel}/shorts`;
     case "thumbnail":
       return `channels/${safeChannel}/thumbnails`;
+    case "article_image":
+      return `channels/${safeChannel}/articles/images`;
     case "asset":
     default:
       return `channels/${safeChannel}/assets`;

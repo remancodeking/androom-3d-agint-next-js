@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
+import { hasMeaningfulArticleContent, sanitizeArticleHtml } from "@/lib/html-sanitizer";
 import {
   extractR2Key,
   isKeyInChannelFolder,
@@ -71,7 +72,7 @@ export async function PATCH(
     video.title = body.title.trim();
   }
   if (typeof body?.articleContent === "string") {
-    video.articleContent = body.articleContent;
+    video.articleContent = sanitizeArticleHtml(body.articleContent);
   }
   if (body?.videoType === "video" || body?.videoType === "short") {
     video.videoType = body.videoType;
@@ -169,6 +170,13 @@ export async function PATCH(
   if (body?.status === "draft" || body?.status === "published" || body?.status === "unlisted") {
     video.status = body.status;
     video.isPublic = body.status === "published";
+  }
+
+  if (video.status === "published" && !hasMeaningfulArticleContent(video.articleContent || "")) {
+    return NextResponse.json(
+      { error: "Companion article content is required before publishing a public video." },
+      { status: 400 },
+    );
   }
 
   await video.save();

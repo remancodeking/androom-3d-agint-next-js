@@ -142,6 +142,25 @@ function renderBlocks(markdown: string): React.ReactNode[] {
   return nodes;
 }
 
+function looksLikeHtml(input: string): boolean {
+  return /<\/?(p|h[1-6]|div|ul|ol|li|strong|em|b|i|u|blockquote|pre|code|a|img|figure|br|hr|table|span)\b[^>]*>/i.test(
+    input,
+  );
+}
+
+/**
+ * Lightweight client-side defense-in-depth strip for live preview mode.
+ * Primary strict allowlist sanitization runs server-side via `sanitize-html`.
+ */
+function stripDangerousClientHtml(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
+    .replace(/<iframe[\s\S]*?>[\s\S]*?<\/iframe>/gi, "")
+    .replace(/<style[\s\S]*?>[\s\S]*?<\/style>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1=""');
+}
+
 export function ArticleRenderer({
   content,
   readingMinutes = 0,
@@ -150,15 +169,23 @@ export function ArticleRenderer({
   const [expanded, setExpanded] = useState(false);
 
   const trimmed = (content || "").trim();
-  const isLong = trimmed.length > collapseThreshold;
-  const rtl = isRtlText(trimmed);
+  const isHtml = useMemo(() => looksLikeHtml(trimmed), [trimmed]);
+  const plainLength = useMemo(
+    () => (isHtml ? trimmed.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().length : trimmed.length),
+    [trimmed, isHtml],
+  );
+  const isLong = plainLength > collapseThreshold || (isHtml && /<img\b/i.test(trimmed) && plainLength > 260);
+  const rtl = isRtlText(trimmed.replace(/<[^>]+>/g, " "));
+
+  const safeHtml = useMemo(() => (isHtml ? stripDangerousClientHtml(trimmed) : ""), [isHtml, trimmed]);
 
   const visibleText = useMemo(() => {
+    if (isHtml) return trimmed;
     if (!isLong || expanded) return trimmed;
     const slice = trimmed.slice(0, collapseThreshold);
     const lastBreak = Math.max(slice.lastIndexOf("\n\n"), slice.lastIndexOf(". "));
     return `${(lastBreak > 200 ? slice.slice(0, lastBreak + 1) : slice).trim()}…`;
-  }, [trimmed, isLong, expanded, collapseThreshold]);
+  }, [trimmed, isHtml, isLong, expanded, collapseThreshold]);
 
   if (!trimmed) {
     return (
@@ -189,9 +216,19 @@ export function ArticleRenderer({
         className={cn(
           "relative max-w-none",
           rtl && "font-urdu text-right",
+          isHtml && isLong && !expanded && "max-h-[340px] overflow-hidden",
         )}
       >
-        {renderBlocks(visibleText)}
+        {isHtml ? (
+          <div
+            className="vidbrix-article-content"
+            // Content is strictly allowlist-sanitized server-side via sanitize-html
+            // and scrubbed defensively on client for live preview mode.
+            dangerouslySetInnerHTML={{ __html: safeHtml }}
+          />
+        ) : (
+          renderBlocks(visibleText)
+        )}
 
         {isLong && !expanded ? (
           <div className="pointer-events-none absolute right-0 bottom-0 left-0 h-16 bg-gradient-to-t from-white via-white/80 to-transparent dark:from-zinc-900 dark:via-zinc-900/80" />

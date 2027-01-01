@@ -2,10 +2,9 @@
 
 import {
   AlertCircle,
-  BookOpen,
   CloudUpload,
-  Eye,
   Film,
+  FolderSearch,
   Image as ImageIcon,
   Loader2,
   Save,
@@ -14,7 +13,8 @@ import {
 } from "lucide-react";
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
-import { ArticleRenderer } from "@/components/public/ArticleRenderer";
+import { HtmlArticleEditor } from "@/components/public-studio/HtmlArticleEditor";
+import { MediaPickerModal } from "@/components/shared/MediaPickerModal";
 import { Button, Input, Modal, Select } from "@/components/ui";
 import { cn, formatDuration } from "@/lib/utils";
 import type {
@@ -98,7 +98,8 @@ export function PublicVideoFormModal({
   const [playlistOrder, setPlaylistOrder] = useState<number>(0);
   const [articleContent, setArticleContent] = useState("");
   const [status, setStatus] = useState<PublicVideoStatus>("published");
-  const [articleTab, setArticleTab] = useState<"write" | "preview">("write");
+  const [articleError, setArticleError] = useState<string | null>(null);
+  const [r2PickerMode, setR2PickerMode] = useState<"video" | "image" | null>(null);
 
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [uploadingThumb, setUploadingThumb] = useState(false);
@@ -108,7 +109,8 @@ export function PublicVideoFormModal({
   useEffect(() => {
     if (!open) return;
     setInlineError(null);
-    setArticleTab("write");
+    setArticleError(null);
+    setR2PickerMode(null);
     if (editing) {
       setTitle(editing.title);
       setVideoType(editing.videoType || "video");
@@ -221,13 +223,26 @@ export function PublicVideoFormModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setInlineError(null);
+    setArticleError(null);
 
     if (!title.trim()) {
       setInlineError("Video title is required.");
       return;
     }
     if (!videoUrl.trim() && !r2VideoKey.trim()) {
-      setInlineError("Upload a video to your channel's R2 folder or enter a video URL.");
+      setInlineError("Upload a video to your channel's R2 folder or select one from Cloudflare R2.");
+      return;
+    }
+    const strippedArticle = articleContent
+      .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;/gi, " ")
+      .trim();
+    const hasImg = /<img\s[^>]*src=["'][^"']+["']/i.test(articleContent);
+    if (status === "published" && !strippedArticle && !hasImg) {
+      const msg = "Companion article is required before publishing. Write an article or switch status to Draft.";
+      setArticleError(msg);
+      setInlineError(msg);
       return;
     }
 
@@ -426,6 +441,18 @@ export function PublicVideoFormModal({
                 </span>
               </Button>
 
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="h-8 px-2.5 text-xs"
+                disabled={uploadingVideo || saving}
+                onClick={() => setR2PickerMode("video")}
+              >
+                <FolderSearch className="h-3.5 w-3.5" />
+                <span>Select Video from R2</span>
+              </Button>
+
               <input
                 ref={thumbFileRef}
                 type="file"
@@ -450,6 +477,18 @@ export function PublicVideoFormModal({
                   <ImageIcon className="h-3.5 w-3.5" />
                 )}
                 <span>{uploadingThumb ? "Uploading..." : "Upload Thumbnail"}</span>
+              </Button>
+
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="h-8 px-2.5 text-xs"
+                disabled={uploadingThumb || saving}
+                onClick={() => setR2PickerMode("image")}
+              >
+                <FolderSearch className="h-3.5 w-3.5" />
+                <span>Select Thumbnail from R2</span>
               </Button>
             </div>
           </div>
@@ -561,62 +600,55 @@ export function PublicVideoFormModal({
           />
         </div>
 
-        {/* Companion Editorial Article Editor */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <label
-              htmlFor="pv-article"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-200"
-            >
-              <BookOpen className="h-3.5 w-3.5 text-emerald-500" />
-              <span>Companion Article / Notes (Optional — supports ## Headings &amp; Lists)</span>
-            </label>
-            <div className="inline-flex rounded-lg border border-zinc-200 bg-zinc-50 p-0.5 dark:border-zinc-800 dark:bg-zinc-950">
-              <button
-                type="button"
-                onClick={() => setArticleTab("write")}
-                className={cn(
-                  "rounded px-2 py-0.5 text-[11px] font-medium cursor-pointer",
-                  articleTab === "write"
-                    ? "bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-zinc-50"
-                    : "text-zinc-500",
-                )}
-              >
-                Write
-              </button>
-              <button
-                type="button"
-                onClick={() => setArticleTab("preview")}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium cursor-pointer",
-                  articleTab === "preview"
-                    ? "bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-zinc-50"
-                    : "text-zinc-500",
-                )}
-              >
-                <Eye className="h-3 w-3" />
-                <span>Preview</span>
-              </button>
-            </div>
-          </div>
-
-          {articleTab === "write" ? (
-            <textarea
-              id="pv-article"
-              rows={6}
-              value={articleContent}
-              onChange={(e) => setArticleContent(e.target.value)}
-              disabled={saving}
-              placeholder={`## Overview\nWrite the companion article or detailed breakdown for this video...`}
-              className="min-h-[140px] w-full rounded-lg border border-zinc-200 bg-white px-3 py-2.5 font-mono text-xs leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-400 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          ) : (
-            <div className="max-h-64 overflow-y-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
-              <ArticleRenderer content={articleContent} collapseThreshold={99999} />
-            </div>
-          )}
-        </div>
+        {/* Required Full HTML Companion Article Editor */}
+        <HtmlArticleEditor
+          value={articleContent}
+          onChange={(html) => {
+            setArticleContent(html);
+            if (articleError) setArticleError(null);
+          }}
+          channelId={channelId}
+          channelR2Folder={channelR2Folder}
+          required={status === "published"}
+          error={articleError}
+        />
       </form>
+
+      <MediaPickerModal
+        open={r2PickerMode !== null}
+        onClose={() => setR2PickerMode(null)}
+        channelId={channelId}
+        accept={r2PickerMode === "image" ? "image" : "video"}
+        defaultFilter={
+          r2PickerMode === "image" ? "image" : videoType === "short" ? "short" : "video"
+        }
+        title={
+          r2PickerMode === "image"
+            ? "Select Thumbnail from Cloudflare R2"
+            : "Select Video / Short from Cloudflare R2"
+        }
+        confirmLabel={r2PickerMode === "image" ? "Use Thumbnail" : "Use Video"}
+        onSelect={(media) => {
+          if (r2PickerMode === "image") {
+            setThumbnailUrl(media.publicUrl || media.url);
+            setThumbnailR2Key(media.r2Key);
+          } else {
+            setVideoUrl(media.publicUrl || media.url);
+            setR2VideoKey(media.r2Key);
+            if (media.durationSec > 0) setDurationSec(media.durationSec);
+            if (media.kind === "short") {
+              setVideoType("short");
+              setAspectRatio("9:16");
+            }
+            if (media.thumbnailUrl && !thumbnailUrl) {
+              setThumbnailUrl(media.thumbnailUrl);
+            }
+            if (!title.trim() && media.title) {
+              setTitle(media.title);
+            }
+          }
+        }}
+      />
     </Modal>
   );
 }

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { NextRequest } from "next/server";
 import { ACCESS_COOKIE_NAME, verifyAccessToken, type AuthTokenPayload } from "@/lib/auth";
+import { extractPlainTextFromHtml, sanitizeArticleHtml } from "@/lib/html-sanitizer";
 import {
   extractR2Key,
   isR2AssetUrlOrKey,
@@ -302,15 +303,15 @@ export function resolvePublicMediaUrl(
 }
 
 export function estimateReadingMinutes(articleContent: string): number {
-  const words = (articleContent || "").trim().split(/\s+/).filter(Boolean).length;
+  const plain = extractPlainTextFromHtml(articleContent || "");
+  const words = plain.split(/\s+/).filter(Boolean).length;
   if (words === 0) return 0;
   return Math.max(1, Math.round(words / 210));
 }
 
 export function extractArticleSnippet(articleContent: string, maxChars = 155): string {
-  const plain = (articleContent || "")
-    .replace(/^#{1,6}\s+/gm, "")
-    .replace(/[*_`>#-]/g, " ")
+  const plain = extractPlainTextFromHtml(articleContent || "")
+    .replace(/[*_`>#]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   if (!plain) return "";
@@ -421,7 +422,7 @@ export function serializePublicVideo(
     id: video._id.toString(),
     slug: video.slug,
     title: video.title,
-    articleContent: video.articleContent || "",
+    articleContent: sanitizeArticleHtml(video.articleContent || ""),
     articleSnippet: extractArticleSnippet(video.articleContent || ""),
     readingMinutes: estimateReadingMinutes(video.articleContent || ""),
     videoType: video.videoType === "short" ? ("short" as const) : ("video" as const),
