@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { isCloudinaryConfigured } from "@/lib/cloudinary";
 import { connectDB, getDatabaseName, isDatabaseConfigured } from "@/lib/db";
+import { getR2ConfigSummary, isR2Configured } from "@/lib/r2Storage";
 
 export async function GET() {
   const dbConfigured = isDatabaseConfigured();
@@ -32,7 +32,11 @@ export async function GET() {
         ),
       },
       cloudinary: {
-        configured: isCloudinaryConfigured(),
+        configured: isR2Configured(),
+      },
+      r2: {
+        configured: isR2Configured(),
+        bucket: getR2ConfigSummary().bucketName,
       },
       youtube: {
         configured: Boolean(

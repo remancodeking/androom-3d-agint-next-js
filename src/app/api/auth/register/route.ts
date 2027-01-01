@@ -9,6 +9,7 @@ import {
   signRefreshToken,
 } from "@/lib/auth";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
+import { ensureCreatorProfileForUser } from "@/lib/public-platform";
 import { RefreshToken, User } from "@/models";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -66,13 +67,28 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const existingUsersCount = await User.countDocuments({});
+    const configuredAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() || "";
+    const assignedRole: "admin" | "user" =
+      existingUsersCount === 0 || (configuredAdminEmail && email === configuredAdminEmail)
+        ? "admin"
+        : "user";
+
     const passwordHash = await bcrypt.hash(password, 12);
     const user = await User.create({
       name,
       email,
       passwordHash,
-      role: "admin",
+      role: assignedRole,
       avatarUrl: "",
+    });
+
+    // Automatically provision an isolated Creator Profile (@handle) for this new user
+    await ensureCreatorProfileForUser({
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      avatarUrl: user.avatarUrl,
     });
 
     const userPayload = {

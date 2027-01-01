@@ -5,8 +5,8 @@ import {
   CLOUDINARY_THUMBNAILS_FOLDER,
   deleteCloudinaryAsset,
   isCloudinaryConfigured,
-  uploadFileToCloudinary,
 } from "@/lib/cloudinary";
+import { r2Storage } from "@/lib/r2Storage";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import { requireOtpIfConfigured } from "@/lib/otp";
 import { ActivityLog, VideoAsset, type MediaFolder, type VideoLanguage } from "@/models";
@@ -33,6 +33,11 @@ export async function PATCH(
   const asset = await VideoAsset.findById(id);
   if (!asset) {
     return NextResponse.json({ error: "Video asset not found." }, { status: 404 });
+  }
+  const ownerId = asset.userId ? asset.userId.toString() : null;
+  const isAuthorized = ownerId ? ownerId === session.sub : session.role === "admin";
+  if (!isAuthorized) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   try {
@@ -100,11 +105,11 @@ export async function PATCH(
       }
     }
 
-    // Upload new thumbnail to androon3d/thumbnails & delete old thumbnail from Cloudinary
+    // Upload new thumbnail to R2 (androon3d/thumbnails) & delete old thumbnail cleanly
     if (newThumbFile) {
       if (!isCloudinaryConfigured()) {
         return NextResponse.json(
-          { error: "Cloudinary credentials are not configured." },
+          { error: "Media storage credentials are not configured." },
           { status: 503 },
         );
       }
@@ -117,7 +122,8 @@ export async function PATCH(
 
       const oldThumbPublicId = asset.thumbnailPublicId;
       const thumbBytes = await newThumbFile.arrayBuffer();
-      const uploaded = await uploadFileToCloudinary({
+      const uploaded = await r2Storage.update({
+        oldKeyOrUrl: oldThumbPublicId || asset.thumbnailUrl || undefined,
         buffer: thumbBytes,
         filename: newThumbFile.name || "thumbnail.jpg",
         mimeType: newThumbFile.type || "image/jpeg",
@@ -128,10 +134,6 @@ export async function PATCH(
 
       asset.thumbnailUrl = uploaded.secureUrl;
       asset.thumbnailPublicId = uploaded.publicId;
-
-      if (oldThumbPublicId && oldThumbPublicId !== uploaded.publicId) {
-        await deleteCloudinaryAsset(oldThumbPublicId, "image");
-      }
     }
 
     await asset.save();
@@ -177,9 +179,14 @@ export async function DELETE(
   if (!asset) {
     return NextResponse.json({ error: "Video asset not found." }, { status: 404 });
   }
+  const ownerId = asset.userId ? asset.userId.toString() : null;
+  const isAuthorized = ownerId ? ownerId === session.sub : session.role === "admin";
+  if (!isAuthorized) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
 
   try {
-    // Delete video & attached thumbnail from Cloudinary
+    // Delete video & attached thumbnail from Cloudflare R2
     if (asset.cloudinaryPublicId) {
       await deleteCloudinaryAsset(asset.cloudinaryPublicId, "video");
     }
@@ -196,7 +203,7 @@ export async function DELETE(
       videoAssetId: asset._id,
       videoTitle: asset.title,
       status: "success",
-      reason: "Deleted Media Library asset from Cloudinary and MongoDB with Email OTP.",
+      reason: "Deleted Media Library asset from Cloudflare R2 and MongoDB with Email OTP.",
     }).catch(() => undefined);
 
     return NextResponse.json({ ok: true, deletedId: id });

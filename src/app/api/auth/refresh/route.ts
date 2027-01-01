@@ -46,6 +46,11 @@ async function rotateTokens(request: NextRequest) {
   if (!user) {
     return { ok: false as const, status: 401, error: "User account not found." };
   }
+  if (user.accountStatus === "suspended") {
+    return { ok: false as const, status: 403, error: "Account suspended." };
+  }
+  user.lastActiveAt = new Date();
+  await user.save().catch(() => undefined);
 
   // Rotate: revoke current token and issue a fresh pair
   stored.revoked = true;

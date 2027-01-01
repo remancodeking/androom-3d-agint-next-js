@@ -1,6 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { getAppUrl } from "@/lib/app-url";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
+import { decryptSecret } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
+import {
+  fetchFacebookPageVideos,
+  getFacebookConfig,
+  verifyFacebookPageToken,
+  type RealFacebookVideo,
+} from "@/lib/facebook";
 import { ensureFreshChannelToken } from "@/lib/token-queue";
 import {
   fetchMyYouTubeChannel,
@@ -21,6 +29,21 @@ export interface OverviewScheduledEntry {
   url?: string;
 }
 
+export interface OverviewChecklistEntry {
+  assetId: string;
+  title: string;
+  mode: "short" | "video";
+  channelName: string;
+  youtubeVideoId: string;
+  studioUrl: string;
+  relatedVideoTitle: string;
+  playlistTitle: string;
+  infoCards: Array<{ type: string; label: string; timestamp: string }>;
+  endScreenNotes: string;
+  completed: boolean;
+  updatedAt: string;
+}
+
 export async function GET(request: NextRequest) {
   const token = request.cookies.get(ACCESS_COOKIE_NAME)?.value;
   const session = token ? await verifyAccessToken(token) : null;
@@ -34,10 +57,10 @@ export async function GET(request: NextRequest) {
 
   await connectDB();
 
-  // Optional explicit channel filter ("all" by default so Overview aggregates every connected channel accurately!)
   const requestedChannelId = request.nextUrl.searchParams.get("channelId")?.trim() || "all";
+  const fbCfg = getFacebookConfig(getAppUrl(request));
 
-  // 1. Real Media Library metrics + scheduled items from MongoDB
+  // 1. Real Media Library metrics + scheduled items + post-upload checklists from MongoDB
   const [assets, allAccounts, pendingJobs] = await Promise.all([
     VideoAsset.find({}).sort({ updatedAt: -1 }).lean(),
     PlatformAccount.find({ connected: true })
@@ -45,7 +68,7 @@ export async function GET(request: NextRequest) {
       .sort({ isDefault: -1, updatedAt: -1 }),
     UploadJob.find({ status: { $in: ["queued", "processing", "scheduled"] } })
       .sort({ scheduledFor: 1, createdAt: -1 })
-      .limit(20)
+      .limit(40)
       .lean(),
   ]);
 
@@ -60,6 +83,7 @@ export async function GET(request: NextRequest) {
   let notUploadedCount = 0;
   let deletedCount = 0;
   const scheduledItems: OverviewScheduledEntry[] = [];
+  const checklists: OverviewChecklistEntry[] = [];
 
   for (const a of assets) {
     const yt = a.platformStatus?.youtube?.status || "not_uploaded";
@@ -72,7 +96,6 @@ export async function GET(request: NextRequest) {
     else if (all.includes("deleted")) deletedCount += 1;
     else notUploadedCount += 1;
 
-    // Collect every scheduled entry across platforms for full visibility
     const channelLabel = a.channelId ? accountNameById.get(a.channelId.toString()) || "" : "";
     if (yt === "scheduled") {
       scheduledItems.push({
@@ -115,6 +138,33 @@ export async function GET(request: NextRequest) {
         durationSec: Number(a.durationSec || 0),
       });
     }
+
+    if (a.postUploadChecklist && a.postUploadChecklist.youtubeVideoId) {
+      checklists.push({
+        assetId: a._id.toString(),
+        title: a.title,
+        mode: a.postUploadChecklist.mode || "video",
+        channelName: a.postUploadChecklist.channelName || channelLabel || "YouTube",
+        youtubeVideoId: a.postUploadChecklist.youtubeVideoId,
+        studioUrl:
+          a.postUploadChecklist.studioUrl ||
+          `https://studio.youtube.com/video/${a.postUploadChecklist.youtubeVideoId}/edit`,
+        relatedVideoTitle: a.postUploadChecklist.relatedVideoTitle || "",
+        playlistTitle: a.postUploadChecklist.playlistTitle || "",
+        infoCards: (a.postUploadChecklist.infoCards || []).map((c) => ({
+          type: c.type || "video",
+          label: c.label || "",
+          timestamp: c.timestamp || "",
+        })),
+        endScreenNotes: a.postUploadChecklist.endScreenNotes || "",
+        completed: Boolean(a.postUploadChecklist.completed),
+        updatedAt: a.postUploadChecklist.updatedAt
+          ? new Date(a.postUploadChecklist.updatedAt).toISOString()
+          : a.updatedAt
+            ? new Date(a.updatedAt).toISOString()
+            : new Date().toISOString(),
+      });
+    }
   }
 
   for (const job of pendingJobs) {
@@ -153,9 +203,9 @@ export async function GET(request: NextRequest) {
   let totalLikes = 0;
   let totalComments = 0;
   const youtubeVideos: RealYouTubeVideo[] = [];
-  const syncErrors: string[] = [];
+  const ytSyncErrors: string[] = [];
 
-  // 3. Aggregate live YouTube channel + video stats across all target YouTube channels
+  // 3. Aggregate ALL live YouTube videos across all target YouTube channels (full pagination)
   for (const ytDoc of targetYtDocs) {
     if (!ytDoc.accessToken && !ytDoc.refreshToken) {
       totalSubscribers += Number(ytDoc.subscriberCount || 0);
@@ -165,7 +215,7 @@ export async function GET(request: NextRequest) {
 
     const tokenRes = await ensureFreshChannelToken(ytDoc);
     if (!tokenRes.ok) {
-      syncErrors.push(`${ytDoc.accountName}: ${tokenRes.error}`);
+      ytSyncErrors.push(`${ytDoc.accountName}: ${tokenRes.error}`);
       totalSubscribers += Number(ytDoc.subscriberCount || 0);
       totalYouTubeViews += Number(ytDoc.viewCount || 0);
       continue;
@@ -216,16 +266,93 @@ export async function GET(request: NextRequest) {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Unable to sync live YouTube analytics.";
-      syncErrors.push(`${ytDoc.accountName}: ${msg}`);
+      ytSyncErrors.push(`${ytDoc.accountName}: ${msg}`);
       totalSubscribers += Number(ytDoc.subscriberCount || 0);
       totalYouTubeViews += Number(ytDoc.viewCount || 0);
     }
   }
 
-  // Deduplicate videos by ID just in case
-  const dedupedVideos = Array.from(new Map(youtubeVideos.map((v) => [v.id, v])).values());
+  // 4. Aggregate ALL live Facebook Page videos & Reels across connected Facebook Pages
+  const facebookVideos: RealFacebookVideo[] = [];
+  const fbSyncErrors: string[] = [];
+  let totalFacebookFollowers = 0;
+  let totalFacebookViews = 0;
+  let totalFacebookLikes = 0;
+  let totalFacebookComments = 0;
+  let totalFacebookShares = 0;
 
-  const rankedVideos = dedupedVideos.map((v) => {
+  for (const fbDoc of fbDocs) {
+    const pageId = fbDoc.channelId || fbCfg.pageId || "";
+    const storedToken = decryptSecret(fbDoc.accessToken || "");
+    const pageToken =
+      storedToken ||
+      (fbCfg.hasDirectPageToken && (!pageId || pageId === fbCfg.pageId)
+        ? fbCfg.pageAccessToken
+        : "");
+
+    if (!pageId || !pageToken) {
+      totalFacebookFollowers += Number(fbDoc.subscriberCount || 0);
+      totalFacebookViews += Number(fbDoc.viewCount || 0);
+      continue;
+    }
+
+    try {
+      const [profile, vidsRes] = await Promise.all([
+        verifyFacebookPageToken(pageId, pageToken).catch(() => null),
+        fetchFacebookPageVideos(pageId, pageToken, fbDoc.accountName, 50),
+      ]);
+
+      if (vidsRes.apiError) {
+        fbSyncErrors.push(`${fbDoc.accountName}: ${vidsRes.apiError}`);
+      }
+
+      if (profile) {
+        fbDoc.accountName = profile.name;
+        fbDoc.subscriberCount = profile.followersCount;
+        totalFacebookFollowers += profile.followersCount;
+      } else {
+        totalFacebookFollowers += Number(fbDoc.subscriberCount || 0);
+      }
+
+      const pageViews = vidsRes.videos.reduce((s, v) => s + Number(v.viewCount || 0), 0);
+      fbDoc.videoCount = vidsRes.videos.length;
+      fbDoc.viewCount = pageViews;
+      fbDoc.lastSyncedAt = new Date();
+      await fbDoc.save().catch(() => undefined);
+
+      for (const v of vidsRes.videos) {
+        totalFacebookViews += Number(v.viewCount || 0);
+        totalFacebookLikes += Number(v.likeCount || 0);
+        totalFacebookComments += Number(v.commentCount || 0);
+        totalFacebookShares += Number(v.shareCount || 0);
+        facebookVideos.push(v);
+
+        if (v.status === "scheduled") {
+          scheduledItems.push({
+            id: `fb-live-${v.id}`,
+            title: v.title,
+            platform: "facebook",
+            status: "scheduled",
+            scheduledFor: v.scheduledFor || v.publishedAt,
+            channelName: v.pageName || fbDoc.accountName,
+            aspectRatio: v.aspectRatio,
+            durationSec: v.durationSec,
+            url: v.permalinkUrl,
+          });
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to sync Facebook Page.";
+      fbSyncErrors.push(`${fbDoc.accountName}: ${msg}`);
+      totalFacebookFollowers += Number(fbDoc.subscriberCount || 0);
+      totalFacebookViews += Number(fbDoc.viewCount || 0);
+    }
+  }
+
+  // Deduplicate YouTube videos by ID
+  const dedupedYtVideos = Array.from(new Map(youtubeVideos.map((v) => [v.id, v])).values());
+
+  const rankedYouTubeVideos = dedupedYtVideos.map((v) => {
     const viewCount = Number(v.viewCount || 0);
     const likeCount = Number(v.likeCount || 0);
     const commentCount = Number(v.commentCount || 0);
@@ -233,23 +360,52 @@ export async function GET(request: NextRequest) {
       viewCount > 0 ? Number((((likeCount + commentCount) / viewCount) * 100).toFixed(2)) : 0;
     return {
       ...v,
-      viewCount,
-      likeCount,
-      commentCount,
+      platform: "youtube" as const,
+      shareCount: 0,
       isShort: v.durationSec > 0 && v.durationSec <= 61,
       engagementRate,
     };
   });
 
-  // Sort scheduled items chronologically
+  const rankedFacebookVideos = facebookVideos.map((v) => {
+    const viewCount = Number(v.viewCount || 0);
+    const likeCount = Number(v.likeCount || 0);
+    const commentCount = Number(v.commentCount || 0);
+    const shareCount = Number(v.shareCount || 0);
+    const engagementRate =
+      viewCount > 0
+        ? Number((((likeCount + commentCount + shareCount) / viewCount) * 100).toFixed(2))
+        : 0;
+    return {
+      id: v.id,
+      pageId: v.pageId,
+      platform: "facebook" as const,
+      title: v.title,
+      thumbnailUrl: v.thumbnailUrl,
+      publishedAt: v.publishedAt,
+      durationSec: v.durationSec,
+      isShort: v.isReel,
+      privacyStatus: v.status,
+      viewCount,
+      likeCount,
+      commentCount,
+      shareCount,
+      engagementRate,
+      url: v.permalinkUrl,
+      channelTitle: v.pageName || "Facebook Page",
+      channelHandle: v.pageId,
+    };
+  });
+
+  const allVideos = [...rankedYouTubeVideos, ...rankedFacebookVideos].sort(
+    (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime(),
+  );
+
   scheduledItems.sort((a, b) => {
     const ta = a.scheduledFor ? new Date(a.scheduledFor).getTime() : 0;
     const tb = b.scheduledFor ? new Date(b.scheduledFor).getTime() : 0;
     return ta - tb;
   });
-
-  const totalFacebookFollowers = fbDocs.reduce((s, d) => s + Number(d.subscriberCount || 0), 0);
-  const totalFacebookViews = fbDocs.reduce((s, d) => s + Number(d.viewCount || 0), 0);
 
   return NextResponse.json({
     ok: true,
@@ -263,6 +419,15 @@ export async function GET(request: NextRequest) {
       viewCount: Number(d.viewCount || 0),
       videoCount: Number(d.videoCount || 0),
     })),
+    facebookPages: fbDocs.map((d) => ({
+      id: d._id.toString(),
+      pageId: d.channelId || "",
+      accountName: d.accountName || "Facebook Page",
+      handle: d.handle || "",
+      followersCount: Number(d.subscriberCount || 0),
+      viewCount: Number(d.viewCount || 0),
+      videoCount: Number(d.videoCount || 0),
+    })),
     kpis: {
       libraryTotal,
       totalYouTubeViews,
@@ -271,10 +436,16 @@ export async function GET(request: NextRequest) {
       totalComments,
       totalFacebookViews,
       totalFacebookFollowers,
+      totalFacebookLikes,
+      totalFacebookComments,
+      totalFacebookShares,
+      combinedViews: totalYouTubeViews + totalFacebookViews,
+      combinedVideos: rankedYouTubeVideos.length + rankedFacebookVideos.length,
       published: uploadedCount,
       scheduled: Math.max(scheduledCount, scheduledItems.length),
       pending: notUploadedCount,
       deleted: deletedCount,
+      pendingChecklists: checklists.filter((c) => !c.completed).length,
     },
     statusBreakdown: [
       { name: "Uploaded", key: "uploaded", value: uploadedCount },
@@ -287,9 +458,7 @@ export async function GET(request: NextRequest) {
         connected: ytDocs.length > 0,
         count: ytDocs.length,
         accountName:
-          ytDocs.length > 1
-            ? `${ytDocs.length} Channels`
-            : ytDocs[0]?.accountName || "",
+          ytDocs.length > 1 ? `${ytDocs.length} Channels` : ytDocs[0]?.accountName || "",
         handle:
           ytDocs.length > 1
             ? ytDocs.map((d) => d.handle || d.accountName).join(" · ")
@@ -305,14 +474,16 @@ export async function GET(request: NextRequest) {
         connected: fbDocs.length > 0,
         count: fbDocs.length,
         accountName:
-          fbDocs.length > 1
-            ? `${fbDocs.length} Pages`
-            : fbDocs[0]?.accountName || "",
+          fbDocs.length > 1 ? `${fbDocs.length} Pages` : fbDocs[0]?.accountName || "",
         handle: fbDocs[0]?.handle || "",
       },
     },
-    videos: rankedVideos,
+    videos: rankedYouTubeVideos,
+    facebookVideos: rankedFacebookVideos,
+    allVideos,
     scheduledItems,
-    youtubeError: syncErrors.length > 0 ? syncErrors.join(" | ") : null,
+    checklists,
+    youtubeError: ytSyncErrors.length > 0 ? ytSyncErrors.join(" | ") : null,
+    facebookError: fbSyncErrors.length > 0 ? fbSyncErrors.join(" | ") : null,
   });
 }

@@ -58,6 +58,25 @@ export function ensureShortsTag(tags: string[]): string[] {
 }
 
 /**
+ * Appends a channel's Default Description strictly to the VERY END (bottom)
+ * of a video description without duplicating if already present.
+ * Pure, browser-safe helper (zero server/Mongoose dependencies).
+ */
+export function appendDefaultDescription(
+  baseDescription: string,
+  defaultDescription?: string | null,
+): string {
+  const base = (baseDescription || "").trim();
+  const footer = (defaultDescription || "").trim();
+  if (!footer) return base;
+  if (!base) return footer;
+  if (base.endsWith(footer) || base.includes(footer)) {
+    return base;
+  }
+  return `${base}\n\n${footer}`;
+}
+
+/**
  * Cross-browser clipboard copy helper that works on HTTPS, localhost,
  * non-HTTPS LAN IPs (where `navigator.clipboard` is undefined), and mobile Safari.
  */

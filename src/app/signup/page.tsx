@@ -1,12 +1,13 @@
 "use client";
 
-import { AlertCircle, Clapperboard, Eye, EyeOff, Loader2, Lock } from "lucide-react";
+import { AlertCircle, ArrowLeft, Eye, EyeOff, Loader2, Lock } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type React from "react";
 import { useState } from "react";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
 import { Button, Input } from "@/components/ui";
+import { SITE_CONFIG } from "@/config/siteConfig";
 
 export default function SignUpPage() {
   const router = useRouter();
@@ -73,8 +74,15 @@ export default function SignUpPage() {
 
   return (
     <div className="relative flex min-h-screen flex-col items-center justify-center bg-zinc-50 px-4 py-10 dark:bg-[#09090b]">
-      {/* Subtle Top-Right Theme Toggle */}
-      <div className="fixed top-4 right-4">
+      {/* Top Bar */}
+      <div className="fixed top-4 right-4 left-4 flex items-center justify-between">
+        <Link
+          href="/"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          <span>Back to {SITE_CONFIG.name}</span>
+        </Link>
         <ThemeToggle
           compact
           className="border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900"
@@ -84,14 +92,17 @@ export default function SignUpPage() {
       <div className="w-full max-w-sm">
         {/* Brand Header */}
         <div className="mb-6 flex flex-col items-center text-center">
-          <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-zinc-200 bg-zinc-900 text-white shadow-xs dark:border-zinc-800 dark:bg-zinc-100 dark:text-zinc-950">
-            <Clapperboard className="h-5 w-5" />
-          </div>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={SITE_CONFIG.iconPath}
+            alt={SITE_CONFIG.name}
+            className="mb-3 h-11 w-11 rounded-xl shadow-xs"
+          />
           <h1 className="text-lg font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-            Create your account
+            Create your {SITE_CONFIG.name} account
           </h1>
           <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-            Set up your Agent Studio account to start publishing
+            Get your own isolated creator channel &amp; publishing studio
           </p>
         </div>
 
@@ -189,7 +200,7 @@ export default function SignUpPage() {
           <div className="mt-5 border-t border-zinc-100 pt-4 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
             Already have an account?{" "}
             <Link
-              href="/"
+              href="/login"
               className="font-medium text-zinc-900 underline-offset-4 hover:underline dark:text-zinc-100"
             >
               Sign in

@@ -50,6 +50,21 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid email or password." }, { status: 401 });
     }
 
+    if (user.accountStatus === "suspended") {
+      return NextResponse.json(
+        { error: "This account has been suspended by an administrator." },
+        { status: 403 },
+      );
+    }
+
+    // Auto-elevate configured ADMIN_EMAIL if specified in environment
+    const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() || "";
+    if (envAdminEmail && user.email === envAdminEmail && user.role !== "admin") {
+      user.role = "admin";
+    }
+    user.lastActiveAt = new Date();
+    await user.save();
+
     const userPayload = {
       id: user._id.toString(),
       email: user.email,

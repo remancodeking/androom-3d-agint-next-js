@@ -1,4 +1,4 @@
-export { User, type IUser } from "./User";
+export { User, type AccountStatus, type IUser, type UserRole } from "./User";
 export { RefreshToken, type IRefreshToken } from "./RefreshToken";
 export {
   VideoAsset,
@@ -30,3 +30,32 @@ export {
   type ActivityStatus,
   type IActivityLog,
 } from "./ActivityLog";
+export { CreatorProfile, type ICreatorProfile } from "./CreatorProfile";
+export { PublicPlaylist, type IPublicPlaylist } from "./PublicPlaylist";
+export {
+  PublicVideo,
+  type IPublicVideo,
+  type PublicAspectRatio,
+  type PublicVideoStatus,
+  type PublicVideoType,
+  type SitemapStatus,
+} from "./PublicVideo";
+export {
+  PublicVideoComment,
+  type IPublicVideoComment,
+} from "./PublicVideoComment";
+export {
+  PublicVideoInteraction,
+  type IPublicVideoInteraction,
+} from "./PublicVideoInteraction";
+export {
+  ProfileVisitor,
+  type IProfileVisitor,
+  type VisitorPageType,
+} from "./ProfileVisitor";
+export {
+  ChannelSubscription,
+  type IChannelSubscription,
+} from "./ChannelSubscription";
+export { GscProperty, type IGscProperty } from "./GscProperty";
+export { GscConnection, type IGscConnection } from "./GscConnection";

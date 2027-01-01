@@ -230,7 +230,7 @@ export async function POST(request: NextRequest) {
 
   if (!isCloudinaryConfigured()) {
     return NextResponse.json(
-      { error: "Cloudinary credentials are not configured on the server." },
+      { error: "Cloudflare R2 credentials are not configured on the server." },
       { status: 503 },
     );
   }
@@ -293,7 +293,7 @@ export async function POST(request: NextRequest) {
       });
       break;
     } catch (err) {
-      lastError = err instanceof Error ? err.message : "Cloudinary upload failed.";
+      lastError = err instanceof Error ? err.message : "Cloudflare R2 upload failed.";
       if (attempt < 3) {
         await new Promise((r) => setTimeout(r, 800 * attempt));
       }

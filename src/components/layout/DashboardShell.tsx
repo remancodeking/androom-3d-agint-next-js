@@ -47,7 +47,7 @@ export function DashboardShell({ user, children }: DashboardShellProps) {
         />
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <Topbar onOpenMobileMenu={() => setMobileOpen(true)} />
+          <Topbar onOpenMobileMenu={() => setMobileOpen(true)} user={user} />
           <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5 md:px-6 md:py-6">
             {children}
           </main>

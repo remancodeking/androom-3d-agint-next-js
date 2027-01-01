@@ -2,10 +2,11 @@ import { SignJWT, jwtVerify } from "jose";
 import { generateSixDigitOtp, hashApiKey } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import { isResendConfigured, sendOtpEmail } from "@/lib/resend";
-import { ActivityLog, OtpChallenge, type OtpActionType } from "@/models";
+import { ActivityLog, OtpChallenge, User, type OtpActionType } from "@/models";
 
 const OTP_TTL_MINUTES = 10;
 const OTP_MAX_ATTEMPTS = 5;
+export const DELETE_VIDEO_OTP_TRUST_DAYS = 7;
 
 const ACTION_LABELS: Record<OtpActionType, string> = {
   account_verify: "Account Email Verification",
@@ -143,6 +144,15 @@ export async function verifyOtpChallenge(options: {
   challenge.consumedAt = new Date();
   await challenge.save();
 
+  // For video deletion, grant a 7-day (once-per-week) verified window on the user account
+  if (options.action === "delete_video") {
+    const verifiedUntil = new Date(Date.now() + DELETE_VIDEO_OTP_TRUST_DAYS * 86400 * 1000);
+    await User.updateOne(
+      { _id: options.userId },
+      { $set: { deleteVideoOtpVerifiedUntil: verifiedUntil } },
+    ).catch(() => undefined);
+  }
+
   const otpProof = await new SignJWT({
     action: options.action,
     targetId: options.targetId || "",
@@ -178,11 +188,26 @@ export async function verifyOtpProofToken(options: {
   }
 }
 
+export async function getWeeklyDeleteOtpStatus(
+  userId: string,
+): Promise<{ verified: boolean; verifiedUntil: string | null }> {
+  if (!isDatabaseConfigured() || !userId) {
+    return { verified: false, verifiedUntil: null };
+  }
+  await connectDB();
+  const user = await User.findById(userId).select("deleteVideoOtpVerifiedUntil").lean();
+  const until = user?.deleteVideoOtpVerifiedUntil
+    ? new Date(user.deleteVideoOtpVerifiedUntil)
+    : null;
+  if (until && until.getTime() > Date.now()) {
+    return { verified: true, verifiedUntil: until.toISOString() };
+  }
+  return { verified: false, verifiedUntil: null };
+}
+
 /**
  * Checks whether a sensitive dashboard action has a valid OTP proof.
- * If `RESEND_API_KEY` is configured, OTP verification is strictly enforced.
- * If `RESEND_API_KEY` is not yet configured in local dev, an OTP proof is accepted when provided
- * and if omitted in production returns a clear requirement error.
+ * For `delete_video`, OTP is only required ONCE per week (7 days) per user.
  */
 export async function requireOtpIfConfigured(options: {
   proof: string | null | undefined;
@@ -190,6 +215,14 @@ export async function requireOtpIfConfigured(options: {
   action: OtpActionType;
   targetId?: string;
 }): Promise<{ ok: true } | { ok: false; error: string; otpRequired: true }> {
+  // Weekly (7-day) trusted window for Media Library video deletion
+  if (options.action === "delete_video") {
+    const weekly = await getWeeklyDeleteOtpStatus(options.userId);
+    if (weekly.verified) {
+      return { ok: true };
+    }
+  }
+
   const validProof = await verifyOtpProofToken(options);
   if (validProof) {
     return { ok: true };
@@ -199,15 +232,19 @@ export async function requireOtpIfConfigured(options: {
     return {
       ok: false,
       otpRequired: true,
-      error: "6-digit Email OTP verification is required to complete this sensitive action.",
+      error:
+        options.action === "delete_video"
+          ? "6-digit Email OTP verification is required once per week (valid for 7 days) to delete videos."
+          : "6-digit Email OTP verification is required to complete this sensitive action.",
     };
   }
 
-  // If Resend is not yet configured, still require OTP modal verification whenever proof header is absent
-  // unless caller explicitly passed a verified dev OTP proof.
   return {
     ok: false,
     otpRequired: true,
-    error: "Please verify the 6-digit security code before completing this sensitive action.",
+    error:
+      options.action === "delete_video"
+        ? "Please verify the 6-digit security code once (valid for 7 days) to delete videos."
+        : "Please verify the 6-digit security code before completing this sensitive action.",
   };
 }

@@ -33,6 +33,10 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useChannelContext } from "@/components/channels/ChannelContext";
 import { PlatformAccountSelector } from "@/components/channels/PlatformAccountSelector";
 import { OtpConfirmModal } from "@/components/security/OtpConfirmModal";
+import {
+  CommentsViewerModal,
+  type CommentViewerTarget,
+} from "@/components/shared/CommentsViewerModal";
 import { MiniMetricBar } from "@/components/shared/MiniCharts";
 import { TabDataActions } from "@/components/shared/TabDataActions";
 import {
@@ -61,6 +65,7 @@ import {
   ManagePlaylistItemsModal,
   PlaylistFormModal,
 } from "@/components/youtube/PlaylistModals";
+import { TopChannelSettingsPanel } from "@/components/youtube/TopChannelSettingsPanel";
 import { UploadVideoModal } from "@/components/youtube/UploadVideoModal";
 import {
   formatWatchTime,
@@ -73,10 +78,22 @@ import {
   type RealYouTubeVideo,
   type YouTubeAnalyticsBundle,
   type YouTubeChannelSummary,
+  type YouTubeSubscriberItem,
 } from "@/lib/youtube";
 
-type YouTubeTab = "videos" | "playlists" | "branding" | "overview";
+type YouTubeTab = "videos" | "playlists" | "subscribers" | "branding" | "overview";
 type VideoFilter = "all" | "shorts" | "videos" | "public" | "unlisted" | "private";
+
+interface SubscribersResponse {
+  ok: boolean;
+  channelName?: string;
+  totalSubscribersCount?: number;
+  publicSubscribersReturned?: number;
+  totalResults?: number;
+  subscribers?: YouTubeSubscriberItem[];
+  note?: string;
+  error?: string | null;
+}
 
 interface ScheduledYouTubeItem {
   id: string;
@@ -144,6 +161,9 @@ function YouTubePageContent() {
   const [editingPlaylist, setEditingPlaylist] = useState<RealYouTubePlaylist | null>(null);
   const [managingPlaylist, setManagingPlaylist] = useState<RealYouTubePlaylist | null>(null);
   const [deletingPlaylist, setDeletingPlaylist] = useState<RealYouTubePlaylist | null>(null);
+  const [commentsTarget, setCommentsTarget] = useState<CommentViewerTarget | null>(null);
+  const [subscribersData, setSubscribersData] = useState<SubscribersResponse | null>(null);
+  const [subscribersLoading, setSubscribersLoading] = useState(false);
   const [bannerBroken, setBannerBroken] = useState(false);
   const [avatarBroken, setAvatarBroken] = useState(false);
 
@@ -193,6 +213,41 @@ function YouTubePageContent() {
       void refreshChannels();
     }
   }, [loadYouTubeData, oauthConnectedParam, refreshChannels]);
+
+  const loadSubscribers = useCallback(async () => {
+    setSubscribersLoading(true);
+    try {
+      const qs =
+        selectedYouTubeId && selectedYouTubeId !== "all"
+          ? `?channelId=${encodeURIComponent(selectedYouTubeId)}`
+          : "";
+      const res = await fetch(`/api/youtube/subscribers${qs}`, { cache: "no-store" });
+      const json = (await res.json().catch(() => ({}))) as SubscribersResponse;
+      if (res.ok) {
+        setSubscribersData(json);
+      } else {
+        setSubscribersData({
+          ok: false,
+          subscribers: [],
+          error: json.error || `Failed to load subscribers (HTTP ${res.status}).`,
+        });
+      }
+    } catch {
+      setSubscribersData({
+        ok: false,
+        subscribers: [],
+        error: "Network error while loading subscribers.",
+      });
+    } finally {
+      setSubscribersLoading(false);
+    }
+  }, [selectedYouTubeId]);
+
+  useEffect(() => {
+    if (tab === "subscribers" && data?.connected) {
+      void loadSubscribers();
+    }
+  }, [tab, data?.connected, loadSubscribers]);
 
   const handleDisconnectWithOtp = async (otpProof: string) => {
     const targetId =
@@ -267,6 +322,20 @@ function YouTubePageContent() {
   const isConfigured = data?.configured ?? false;
   const isConnected = data?.connected ?? false;
   const channel = data?.channel ?? null;
+  const youtubeChannels = useMemo(
+    () => channels.filter((c) => c.platform === "youtube"),
+    [channels],
+  );
+  const activeChannelDoc = useMemo(() => {
+    if (data?.channelMongoId === "all") return null;
+    return (
+      youtubeChannels.find(
+        (c) =>
+          c.id === data?.channelMongoId ||
+          (channel?.channelId && c.channelId === channel.channelId),
+      ) || null
+    );
+  }, [youtubeChannels, data?.channelMongoId, channel?.channelId]);
   const videos = useMemo(() => data?.videos ?? [], [data?.videos]);
   const playlists = useMemo(() => data?.playlists ?? [], [data?.playlists]);
   const scheduledItems = useMemo(() => data?.scheduledItems ?? [], [data?.scheduledItems]);
@@ -320,6 +389,8 @@ function YouTubePageContent() {
         available: analytics.available,
         totals: analytics.totals,
         trafficSources: analytics.trafficSources,
+        countries: analytics.countries || [],
+        deviceTypes: analytics.deviceTypes || [],
         dailyTrend: analytics.dailyTrend,
       },
       videos: videos.map((v) => {
@@ -456,9 +527,19 @@ function YouTubePageContent() {
       ) : null}
 
       {oauthErrorParam || data?.apiError ? (
-        <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{oauthErrorParam || data?.apiError}</span>
+        <div className="flex flex-col gap-2.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 sm:flex-row sm:items-center sm:justify-between dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{oauthErrorParam || data?.apiError}</span>
+          </div>
+          {isConfigured ? (
+            <a href="/api/auth/youtube/connect" className="shrink-0">
+              <Button variant="secondary" size="sm" className="h-7 px-2.5 text-[11px]">
+                <Link2 className="h-3.5 w-3.5" />
+                <span>Reconnect YouTube</span>
+              </Button>
+            </a>
+          ) : null}
         </div>
       ) : null}
 
@@ -507,6 +588,15 @@ function YouTubePageContent() {
         </Card>
       ) : (
         <>
+          {/* TOP YouTube Channel Settings Panel (Default Description + Live Preview) */}
+          <TopChannelSettingsPanel
+            activeChannel={activeChannelDoc}
+            youtubeChannels={youtubeChannels}
+            playlists={playlists}
+            onSaved={(msg) => pushToast("success", msg)}
+            onError={(msg) => pushToast("error", msg)}
+          />
+
           {/* Real Channel Banner + Logo + Name Hero Card */}
           <Card className="overflow-visible">
             {channel?.bannerUrl && !bannerBroken ? (
@@ -655,6 +745,11 @@ function YouTubePageContent() {
             options={[
               { value: "videos", label: "Videos & Shorts", count: videos.length },
               { value: "playlists", label: "Playlists", count: playlists.length },
+              {
+                value: "subscribers",
+                label: "Subscribers",
+                count: subscribersData?.publicSubscribersReturned,
+              },
               { value: "branding", label: "Channel Branding" },
               { value: "overview", label: "Overview" },
             ]}
@@ -900,10 +995,27 @@ function YouTubePageContent() {
                                     <ThumbsUp className="h-3.5 w-3.5 text-zinc-400" />
                                     {v.likeCount.toLocaleString()}
                                   </span>
-                                  <span className="inline-flex items-center gap-1">
-                                    <MessageSquare className="h-3.5 w-3.5 text-zinc-400" />
-                                    {v.commentCount.toLocaleString()}
-                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCommentsTarget({
+                                        platform: "youtube",
+                                        videoId: v.id,
+                                        videoTitle: v.title,
+                                        videoUrl: v.url,
+                                        channelId:
+                                          selectedYouTubeId && selectedYouTubeId !== "all"
+                                            ? selectedYouTubeId
+                                            : undefined,
+                                        commentCount: v.commentCount,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-sky-600 transition-colors hover:bg-sky-50 hover:text-sky-700 dark:text-sky-400 dark:hover:bg-sky-500/10 cursor-pointer"
+                                    title="View live comments & replies"
+                                  >
+                                    <MessageSquare className="h-3.5 w-3.5" />
+                                    <span>{v.commentCount.toLocaleString()}</span>
+                                  </button>
                                   <span className="inline-flex items-center gap-1">
                                     <Share2 className="h-3.5 w-3.5 text-zinc-400" />
                                     {st?.shares !== null && st?.shares !== undefined
@@ -1096,13 +1208,27 @@ function YouTubePageContent() {
                                       <ThumbsUp className="h-3.5 w-3.5" />
                                       {v.likeCount.toLocaleString()}
                                     </span>
-                                    <span
-                                      className="inline-flex items-center gap-1"
-                                      title="Comments"
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setCommentsTarget({
+                                          platform: "youtube",
+                                          videoId: v.id,
+                                          videoTitle: v.title,
+                                          videoUrl: v.url,
+                                          channelId:
+                                            selectedYouTubeId && selectedYouTubeId !== "all"
+                                              ? selectedYouTubeId
+                                              : undefined,
+                                          commentCount: v.commentCount,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-sky-600 transition-colors hover:bg-sky-50 hover:text-sky-700 dark:text-sky-400 dark:hover:bg-sky-500/10 cursor-pointer"
+                                      title="View live comments & replies"
                                     >
                                       <MessageSquare className="h-3.5 w-3.5" />
-                                      {v.commentCount.toLocaleString()}
-                                    </span>
+                                      <span>{v.commentCount.toLocaleString()}</span>
+                                    </button>
                                     <span className="inline-flex items-center gap-1" title="Shares">
                                       <Share2 className="h-3.5 w-3.5" />
                                       {st?.shares !== null && st?.shares !== undefined
@@ -1303,7 +1429,136 @@ function YouTubePageContent() {
             </div>
           ) : null}
 
-          {/* TAB 3: Channel Branding */}
+          {/* TAB 3: Subscribers List (subscriptions.list mySubscribers=true) */}
+          {tab === "subscribers" ? (
+            <div className="space-y-4">
+              {/* Required Transparency Note */}
+              <div className="flex flex-col gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-xs text-sky-800 sm:flex-row sm:items-center sm:justify-between dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300">
+                <div className="flex items-start gap-2">
+                  <Users className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    YouTube API only returns subscribers with Public subscriptions and does not
+                    include individual subscriber countries. For country-level audience breakdown,
+                    see <strong>Audience Geography (Top Countries)</strong> in the Videos &amp; Shorts
+                    analytics section.
+                  </span>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="shrink-0"
+                  disabled={subscribersLoading}
+                  onClick={() => void loadSubscribers()}
+                >
+                  <RefreshCw className={cn("h-3.5 w-3.5", subscribersLoading && "animate-spin")} />
+                  <span>Refresh</span>
+                </Button>
+              </div>
+
+              {/* Summary Strip */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                <Card>
+                  <CardContent className="p-3.5">
+                    <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                      Total Channel Subscribers
+                    </p>
+                    <p className="mt-1 text-lg font-semibold text-zinc-950 dark:text-zinc-50">
+                      {(channel?.subscriberCount ?? subscribersData?.totalSubscribersCount ?? 0).toLocaleString()}
+                    </p>
+                  </CardContent>
+                </Card>
+                <Card>
+                  <CardContent className="p-3.5">
+                    <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                      Public Subscribers Returned
+                    </p>
+                    <p className="mt-1 text-lg font-semibold text-zinc-950 dark:text-zinc-50">
+                      {(subscribersData?.publicSubscribersReturned ?? 0).toLocaleString()}
+                    </p>
+                  </CardContent>
+                </Card>
+                <Card className="col-span-2 sm:col-span-1">
+                  <CardContent className="p-3.5">
+                    <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                      Private / Hidden Subscriptions
+                    </p>
+                    <p className="mt-1 text-lg font-semibold text-zinc-950 dark:text-zinc-50">
+                      {Math.max(
+                        0,
+                        (channel?.subscriberCount ?? 0) -
+                          (subscribersData?.publicSubscribersReturned ?? 0),
+                      ).toLocaleString()}
+                    </p>
+                  </CardContent>
+                </Card>
+              </div>
+
+              {subscribersLoading ? (
+                <Card>
+                  <CardContent className="flex items-center justify-center gap-2 py-12 text-xs text-zinc-500">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Loading public subscribers from YouTube API...</span>
+                  </CardContent>
+                </Card>
+              ) : subscribersData?.error ? (
+                <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-3 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{subscribersData.error}</span>
+                </div>
+              ) : !subscribersData?.subscribers || subscribersData.subscribers.length === 0 ? (
+                <EmptyState
+                  icon={<Users className="h-5 w-5" />}
+                  title="No public subscribers returned"
+                  description="None of your subscribers currently have their YouTube subscriptions set to Public, or your channel has 0 subscribers yet."
+                />
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {subscribersData.subscribers.map((sub) => (
+                    <Card key={sub.id}>
+                      <CardContent className="flex items-center justify-between gap-3 p-3.5">
+                        <div className="flex items-center gap-3 min-w-0">
+                          {sub.avatarUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={sub.avatarUrl}
+                              alt={sub.title}
+                              referrerPolicy="no-referrer"
+                              className="h-10 w-10 shrink-0 rounded-full border border-zinc-200 object-cover dark:border-zinc-800"
+                            />
+                          ) : (
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-xs font-semibold text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">
+                              {(sub.title || "S").slice(0, 1).toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                              {sub.title}
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                              {sub.subscribedAt
+                                ? `Subscribed ${formatShortDate(sub.subscribedAt)}`
+                                : "Public subscriber"}
+                            </p>
+                          </div>
+                        </div>
+                        <a
+                          href={sub.channelUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="Open subscriber channel"
+                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                        >
+                          <ExternalLink className="h-4 w-4" />
+                        </a>
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {/* TAB 4: Channel Branding */}
           {tab === "branding" && channel ? (
             <ChannelBrandingPanel
               channel={channel}
@@ -1403,6 +1658,21 @@ function YouTubePageContent() {
                         {channel?.channelId || "—"}
                       </code>
                     </div>
+                    <div className="flex items-center justify-between gap-2 border-b border-zinc-100 pb-2.5 dark:border-zinc-800">
+                      <span className="text-zinc-500 dark:text-zinc-400">Status &amp; Long Uploads</span>
+                      <span className="truncate font-medium capitalize text-zinc-900 dark:text-zinc-100">
+                        {channel?.privacyStatus || "public"} ·{" "}
+                        {channel?.longUploadsStatus || "standard"}
+                      </span>
+                    </div>
+                    {channel?.country || channel?.defaultLanguage ? (
+                      <div className="flex items-center justify-between gap-2 border-b border-zinc-100 pb-2.5 dark:border-zinc-800">
+                        <span className="text-zinc-500 dark:text-zinc-400">Country / Language</span>
+                        <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+                          {[channel?.country, channel?.defaultLanguage].filter(Boolean).join(" · ")}
+                        </span>
+                      </div>
+                    ) : null}
                     <div>
                       <span className="text-zinc-500 dark:text-zinc-400">Description</span>
                       <p className="mt-1.5 whitespace-pre-line leading-relaxed text-zinc-700 dark:text-zinc-300">
@@ -1457,12 +1727,19 @@ function YouTubePageContent() {
 
       <EditVideoModal
         video={editingVideo}
+        channelId={selectedYouTubeId}
+        defaultDescription={activeChannelDoc?.settings?.descriptionFooter || ""}
         onClose={() => setEditingVideo(null)}
         onSaved={(msg) => {
           pushToast("success", msg);
           void loadYouTubeData(true);
         }}
         onError={(msg) => pushToast("error", msg)}
+      />
+
+      <CommentsViewerModal
+        target={commentsTarget}
+        onClose={() => setCommentsTarget(null)}
       />
 
       <PlaylistFormModal

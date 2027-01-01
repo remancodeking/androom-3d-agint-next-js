@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { rejectIfApiKeyRequest } from "@/lib/api-auth";
+import { appendDefaultDescription } from "@/lib/channel-presets";
 import { syncCloudinaryPlatformMetadata } from "@/lib/cloudinary";
 import { requireOtpIfConfigured } from "@/lib/otp";
 import {
@@ -77,6 +78,12 @@ export async function PATCH(
       return NextResponse.json({ error: "Video title is required." }, { status: 400 });
     }
 
+    // Auto-append channel's Default Description strictly to the VERY END (bottom)
+    const finalDescription = appendDefaultDescription(
+      description,
+      ctx.account.settings?.descriptionFooter,
+    );
+
     const updateRes = await fetch(`${YT_API_BASE}/videos?part=snippet,status`, {
       method: "PUT",
       headers: {
@@ -87,7 +94,7 @@ export async function PATCH(
         id: videoId,
         snippet: {
           title,
-          description,
+          description: finalDescription,
           categoryId,
           tags,
         },

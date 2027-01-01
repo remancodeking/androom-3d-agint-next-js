@@ -83,7 +83,14 @@ export async function GET(request: NextRequest) {
   const language = (searchParams.get("language") || "all").toLowerCase();
   const search = (searchParams.get("search") || "").trim().toLowerCase();
 
-  const docs = await VideoAsset.find({}).sort({ createdAt: -1 });
+  // Strict per-user isolation: regular users ONLY see their own media assets.
+  // Admins also retain access to legacy pre-migration records where userId is unset.
+  const ownerFilter =
+    session.role === "admin"
+      ? { $or: [{ userId: session.sub }, { userId: null }, { userId: { $exists: false } }] }
+      : { userId: session.sub };
+
+  const docs = await VideoAsset.find(ownerFilter).sort({ createdAt: -1 });
   const allItems = docs.map(serializeAsset);
 
   // Live counts across all folders & statuses

@@ -9,7 +9,7 @@ export interface AuthTokenPayload extends JWTPayload {
   sub: string;
   email: string;
   name: string;
-  role: "admin";
+  role: "admin" | "user";
   type: "access" | "refresh";
   jti?: string;
 }
@@ -51,7 +51,7 @@ export async function signAccessToken(user: {
   id: string;
   email: string;
   name: string;
-  role: "admin";
+  role: "admin" | "user";
 }): Promise<string> {
   return new SignJWT({
     email: user.email,
@@ -71,7 +71,7 @@ export async function signRefreshToken(
     id: string;
     email: string;
     name: string;
-    role: "admin";
+    role: "admin" | "user";
   },
   jti: string,
 ): Promise<string> {

@@ -3,13 +3,14 @@
 import {
   ChevronsLeft,
   ChevronsRight,
-  Clapperboard,
   LogOut,
+  ShieldCheck,
   User as UserIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
+import { SITE_CONFIG } from "@/config/siteConfig";
 import { cn } from "@/lib/utils";
 import { MAIN_NAV_ITEMS, SETTINGS_NAV_ITEM } from "./nav-items";
 import { ThemeToggle } from "./ThemeToggle";
@@ -17,6 +18,7 @@ import { ThemeToggle } from "./ThemeToggle";
 export interface SidebarUser {
   name: string;
   email: string;
+  role?: "admin" | "user";
 }
 
 export interface SidebarProps {
@@ -61,16 +63,19 @@ export function Sidebar({ collapsed, onToggleCollapse, user, onLogout }: Sidebar
           href="/dashboard"
           className={cn("flex items-center gap-2.5 overflow-hidden", collapsed && "justify-center")}
         >
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950">
-            <Clapperboard className="h-4 w-4" />
-          </span>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={SITE_CONFIG.iconPath}
+            alt={SITE_CONFIG.name}
+            className="h-8 w-8 shrink-0 rounded-lg"
+          />
           {!collapsed ? (
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-                Agent Studio
+                {SITE_CONFIG.name}
               </p>
               <p className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
-                Media Publishing Hub
+                Creator Studio
               </p>
             </div>
           ) : null}
@@ -131,6 +136,31 @@ export function Sidebar({ collapsed, onToggleCollapse, user, onLogout }: Sidebar
             </Link>
           );
         })}
+
+        {/* Admin-Only Sidebar Link (Strictly hidden for regular users) */}
+        {user.role === "admin" ? (
+          <div className="pt-2">
+            {!collapsed ? (
+              <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                Administration
+              </p>
+            ) : null}
+            <Link
+              href="/admin"
+              title={collapsed ? "Admin Dashboard" : undefined}
+              className={cn(
+                "flex h-9 items-center gap-2.5 rounded-lg text-xs font-medium transition-colors",
+                collapsed ? "justify-center px-0" : "px-2.5",
+                pathname.startsWith("/admin")
+                  ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950"
+                  : "text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-500/10",
+              )}
+            >
+              <ShieldCheck className="h-4 w-4 shrink-0" />
+              {!collapsed ? <span className="truncate">Admin Dashboard</span> : null}
+            </Link>
+          </div>
+        ) : null}
       </nav>
 
       {/* Bottom Footer Area: Settings, Theme Toggle, Profile & Logout */}

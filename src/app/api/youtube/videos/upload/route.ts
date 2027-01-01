@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { applyChannelMetadataPresets, runPreFlightChecks } from "@/lib/channel-presets";
 import { syncCloudinaryPlatformMetadata } from "@/lib/cloudinary";
+import { extractR2Key, isR2AssetUrlOrKey, r2Storage } from "@/lib/r2Storage";
 import {
   buildCloudinaryShortUrl,
   ensureShortsHashtag,
@@ -49,6 +50,8 @@ export async function POST(request: NextRequest) {
     const rawPublishAt = String(formData.get("publishAt") || "").trim();
     const madeForKids =
       String(formData.get("selfDeclaredMadeForKids") || "false").toLowerCase() === "true";
+    const explicitPlaylistId = String(formData.get("playlistId") || "").trim();
+    const rawChecklistJson = String(formData.get("postUploadChecklist") || "").trim();
     const thumbnail = formData.get("thumbnail");
 
     // If mediaAssetId is provided (Media Library import), load VideoAsset from MongoDB
@@ -105,22 +108,35 @@ export async function POST(request: NextRequest) {
       }
       videoMimeType = file.type || "video/mp4";
       videoBytes = await file.arrayBuffer();
-    } else if (videoUrl) {
-      if (!/^https?:\/\//i.test(videoUrl)) {
-        return NextResponse.json(
-          { error: "Video URL must start with http:// or https://." },
-          { status: 400 },
-        );
+    } else if (videoUrl || mediaAsset?.cloudinaryPublicId) {
+      const r2Key = isR2AssetUrlOrKey(videoUrl, mediaAsset?.cloudinaryPublicId)
+        ? extractR2Key(mediaAsset?.cloudinaryPublicId || videoUrl)
+        : null;
+
+      if (r2Key && r2Storage.isConfigured()) {
+        const obj = await r2Storage.getObjectBuffer(r2Key);
+        videoMimeType = obj.contentType || "video/mp4";
+        videoBytes = obj.buffer.buffer.slice(
+          obj.buffer.byteOffset,
+          obj.buffer.byteOffset + obj.buffer.byteLength,
+        ) as ArrayBuffer;
+      } else {
+        if (!/^https?:\/\//i.test(videoUrl)) {
+          return NextResponse.json(
+            { error: "Video URL must start with http:// or https://." },
+            { status: 400 },
+          );
+        }
+        const remoteRes = await fetch(videoUrl);
+        if (!remoteRes.ok) {
+          return NextResponse.json(
+            { error: `Could not fetch video from URL (HTTP ${remoteRes.status}).` },
+            { status: 400 },
+          );
+        }
+        videoMimeType = remoteRes.headers.get("content-type")?.split(";")[0] || "video/mp4";
+        videoBytes = await remoteRes.arrayBuffer();
       }
-      const remoteRes = await fetch(videoUrl);
-      if (!remoteRes.ok) {
-        return NextResponse.json(
-          { error: `Could not fetch video from URL (HTTP ${remoteRes.status}).` },
-          { status: 400 },
-        );
-      }
-      videoMimeType = remoteRes.headers.get("content-type")?.split(";")[0] || "video/mp4";
-      videoBytes = await remoteRes.arrayBuffer();
     } else {
       return NextResponse.json(
         { error: "Please attach an MP4 video file or provide a valid video URL." },
@@ -276,17 +292,36 @@ export async function POST(request: NextRequest) {
             thumbnailWarning = `Video uploaded, but custom thumbnail failed: ${thumbRes.error}`;
           }
         }
-      } else if (mediaAsset?.thumbnailUrl) {
+      } else if (mediaAsset?.thumbnailUrl || mediaAsset?.thumbnailPublicId) {
         try {
-          const thumbFetch = await fetch(mediaAsset.thumbnailUrl);
-          if (thumbFetch.ok) {
-            const thumbBytes = await thumbFetch.arrayBuffer();
-            if (thumbBytes.byteLength > 0 && thumbBytes.byteLength <= 2 * 1024 * 1024) {
-              const mime = thumbFetch.headers.get("content-type")?.split(";")[0] || "image/jpeg";
-              const thumbRes = await uploadYouTubeThumbnail(ctx.accessToken, uploaded.id, thumbBytes, mime);
-              if (!thumbRes.ok) {
-                thumbnailWarning = `Video uploaded, but attached thumbnail could not be applied: ${thumbRes.error}`;
-              }
+          let thumbBytes: ArrayBuffer | null = null;
+          let mime = "image/jpeg";
+          const thumbR2Key = isR2AssetUrlOrKey(
+            mediaAsset.thumbnailUrl,
+            mediaAsset.thumbnailPublicId,
+          )
+            ? extractR2Key(mediaAsset.thumbnailPublicId || mediaAsset.thumbnailUrl)
+            : null;
+
+          if (thumbR2Key && r2Storage.isConfigured()) {
+            const obj = await r2Storage.getObjectBuffer(thumbR2Key);
+            mime = obj.contentType || "image/jpeg";
+            thumbBytes = obj.buffer.buffer.slice(
+              obj.buffer.byteOffset,
+              obj.buffer.byteOffset + obj.buffer.byteLength,
+            ) as ArrayBuffer;
+          } else if (mediaAsset.thumbnailUrl && /^https?:\/\//i.test(mediaAsset.thumbnailUrl)) {
+            const thumbFetch = await fetch(mediaAsset.thumbnailUrl);
+            if (thumbFetch.ok) {
+              mime = thumbFetch.headers.get("content-type")?.split(";")[0] || "image/jpeg";
+              thumbBytes = await thumbFetch.arrayBuffer();
+            }
+          }
+
+          if (thumbBytes && thumbBytes.byteLength > 0 && thumbBytes.byteLength <= 2 * 1024 * 1024) {
+            const thumbRes = await uploadYouTubeThumbnail(ctx.accessToken, uploaded.id, thumbBytes, mime);
+            if (!thumbRes.ok) {
+              thumbnailWarning = `Video uploaded, but attached thumbnail could not be applied: ${thumbRes.error}`;
             }
           }
         } catch {
@@ -295,19 +330,66 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Step 3b: Auto-assign to channel's default playlist if configured
-    if (presetApplied.defaultPlaylistId) {
-      await addVideoToYouTubePlaylist(ctx.accessToken, presetApplied.defaultPlaylistId, uploaded.id).catch(
-        () => undefined,
-      );
+    // Step 3b: Assign to explicitly chosen playlist (or channel default playlist) via playlistItems.insert
+    const targetPlaylistId = explicitPlaylistId || presetApplied.defaultPlaylistId;
+    let playlistWarning: string | null = null;
+    if (targetPlaylistId) {
+      try {
+        const added = await addVideoToYouTubePlaylist(ctx.accessToken, targetPlaylistId, uploaded.id);
+        if (!added) {
+          playlistWarning = "Uploaded video, but could not add it to the selected playlist.";
+        }
+      } catch (err) {
+        playlistWarning = `Uploaded video, but could not add to playlist: ${
+          err instanceof Error ? err.message : "Unknown error"
+        }`;
+      }
     }
 
     const ytUrl = isShort
       ? `https://www.youtube.com/shorts/${uploaded.id}`
       : `https://www.youtube.com/watch?v=${uploaded.id}`;
+    const studioUrl = `https://studio.youtube.com/video/${uploaded.id}/edit`;
     const ytSyncStatus = publishAtIso ? "scheduled" : "uploaded";
 
-    // Step 4: Sync status back to MongoDB VideoAsset + Cloudinary context/tags + ActivityLog
+    let savedChecklist: IVideoAsset["postUploadChecklist"] | null = null;
+    if (rawChecklistJson) {
+      try {
+        const parsed = JSON.parse(rawChecklistJson) as {
+          relatedVideoId?: string;
+          relatedVideoTitle?: string;
+          playlistTitle?: string;
+          infoCards?: Array<{ type: "video" | "playlist" | "link"; label: string; timestamp: string }>;
+          endScreenNotes?: string;
+        };
+        const hasActions = Boolean(
+          parsed.relatedVideoId ||
+            (Array.isArray(parsed.infoCards) && parsed.infoCards.length > 0) ||
+            parsed.endScreenNotes?.trim(),
+        );
+        if (hasActions) {
+          savedChecklist = {
+            mode: isShort ? "short" : "video",
+            channelId: ctx.account._id.toString(),
+            channelName: ctx.account.accountName,
+            youtubeVideoId: uploaded.id,
+            studioUrl,
+            relatedVideoId: parsed.relatedVideoId || "",
+            relatedVideoTitle: parsed.relatedVideoTitle || "",
+            playlistId: targetPlaylistId || "",
+            playlistTitle: parsed.playlistTitle || "",
+            infoCards: Array.isArray(parsed.infoCards) ? parsed.infoCards.slice(0, 10) : [],
+            endScreenNotes: (parsed.endScreenNotes || "").trim().slice(0, 500),
+            completed: false,
+            updatedAt: new Date(),
+          };
+        }
+      } catch {
+        // Ignore malformed optional checklist JSON cleanly
+      }
+    }
+
+    // Step 4: Sync status back to MongoDB VideoAsset + R2 metadata + ActivityLog
     if (mediaAsset) {
       mediaAsset.channelId = ctx.account._id;
       mediaAsset.platformStatus.youtube = {
@@ -317,6 +399,9 @@ export async function POST(request: NextRequest) {
         ...(publishAtIso ? { scheduledFor: new Date(publishAtIso) } : {}),
         lastUpdatedAt: new Date(),
       };
+      if (savedChecklist) {
+        mediaAsset.postUploadChecklist = savedChecklist;
+      }
       mediaAsset.status = publishAtIso ? "scheduled" : "published";
       await mediaAsset.save();
 
@@ -358,8 +443,12 @@ export async function POST(request: NextRequest) {
         title: uploaded.snippet?.title || title,
         privacyStatus: actualPrivacy,
         url: ytUrl,
+        studioUrl,
+        playlistApplied: Boolean(targetPlaylistId),
+        postUploadChecklist: savedChecklist,
         mediaSynced: Boolean(mediaAsset),
         thumbnailWarning,
+        playlistWarning,
         preflightWarnings: preflight.warnings,
         unverifiedLockNote,
       },

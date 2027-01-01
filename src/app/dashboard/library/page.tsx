@@ -7,6 +7,7 @@ import {
   Download,
   ExternalLink,
   Film,
+  Globe,
   Loader2,
   Pencil,
   PlaySquare,
@@ -33,6 +34,7 @@ import {
 } from "@/components/library/PublishToYouTubeModal";
 import type { MediaCounts, MediaLibraryItem } from "@/components/library/types";
 import { UploadMediaModal } from "@/components/library/UploadMediaModal";
+import { UploadToPublicModal } from "@/components/library/UploadToPublicModal";
 import { OtpConfirmModal } from "@/components/security/OtpConfirmModal";
 import { TabDataActions } from "@/components/shared/TabDataActions";
 import {
@@ -88,6 +90,7 @@ export default function MediaLibraryPage() {
     mode: YouTubePublishMode;
   } | null>(null);
   const [editingItem, setEditingItem] = useState<MediaLibraryItem | null>(null);
+  const [publicPublishItem, setPublicPublishItem] = useState<MediaLibraryItem | null>(null);
   const [placeholderTarget, setPlaceholderTarget] = useState<{
     platform: "tiktok" | "facebook";
     item: MediaLibraryItem;
@@ -450,12 +453,22 @@ export default function MediaLibraryPage() {
                     </p>
                   </div>
 
-                  {/* Direct Action Buttons: Clean Split YouTube Video + YouTube Short, then TikTok + Facebook */}
+                  {/* Direct Action Buttons: Upload to Public + YouTube Video/Short + TikTok/Facebook */}
                   <div className="space-y-1.5 border-t border-zinc-100 pt-3 dark:border-zinc-800/80">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => setPublicPublishItem(item)}
+                      className="w-full"
+                    >
+                      <Globe className="h-3.5 w-3.5 shrink-0" />
+                      <span>Upload to Public</span>
+                    </Button>
+
                     <div className="grid grid-cols-2 gap-1.5">
                       <Button
                         size="sm"
-                        variant={ytUploaded || ytScheduled ? "secondary" : "primary"}
+                        variant={ytUploaded || ytScheduled ? "secondary" : "secondary"}
                         onClick={() => setPublishYtTarget({ item, mode: "video" })}
                         className="px-2"
                       >
@@ -467,7 +480,7 @@ export default function MediaLibraryPage() {
 
                       <Button
                         size="sm"
-                        variant={ytUploaded || ytScheduled ? "secondary" : "primary"}
+                        variant="secondary"
                         onClick={() => setPublishYtTarget({ item, mode: "short" })}
                         className="px-2"
                       >
@@ -529,6 +542,13 @@ export default function MediaLibraryPage() {
           pushToast("success", msg);
           void loadMedia();
         }}
+        onError={(msg) => pushToast("error", msg)}
+      />
+
+      <UploadToPublicModal
+        item={publicPublishItem}
+        onClose={() => setPublicPublishItem(null)}
+        onPublished={(msg) => pushToast("success", msg)}
         onError={(msg) => pushToast("error", msg)}
       />
 

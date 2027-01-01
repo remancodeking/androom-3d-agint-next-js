@@ -1,9 +1,10 @@
 "use client";
 
-import { Clapperboard, LogOut, User as UserIcon, X } from "lucide-react";
+import { LogOut, ShieldCheck, User as UserIcon, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
+import { SITE_CONFIG } from "@/config/siteConfig";
 import { cn } from "@/lib/utils";
 import { MAIN_NAV_ITEMS, SETTINGS_NAV_ITEM } from "./nav-items";
 import type { SidebarUser } from "./Sidebar";
@@ -44,14 +45,17 @@ export function MobileDrawer({ open, onClose, user, onLogout }: MobileDrawerProp
       <div className="fixed inset-y-0 left-0 flex w-72 max-w-[82vw] flex-col border-r border-zinc-200 bg-white shadow-xl dark:border-zinc-800 dark:bg-[#0c0c0f]">
         <div className="flex h-14 items-center justify-between border-b border-zinc-200 px-4 dark:border-zinc-800">
           <Link href="/dashboard" className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950">
-              <Clapperboard className="h-4 w-4" />
-            </span>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={SITE_CONFIG.iconPath}
+              alt={SITE_CONFIG.name}
+              className="h-8 w-8 rounded-lg"
+            />
             <div>
               <p className="text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-                Agent Studio
+                {SITE_CONFIG.name}
               </p>
-              <p className="text-[10px] text-zinc-500 dark:text-zinc-400">Media Publishing Hub</p>
+              <p className="text-[10px] text-zinc-500 dark:text-zinc-400">Creator Studio</p>
             </div>
           </Link>
           <button
@@ -88,6 +92,21 @@ export function MobileDrawer({ open, onClose, user, onLogout }: MobileDrawerProp
               </Link>
             );
           })}
+
+          {user.role === "admin" ? (
+            <Link
+              href="/admin"
+              className={cn(
+                "mt-2 flex h-10 items-center gap-3 rounded-lg px-3 text-sm font-semibold transition-colors",
+                pathname.startsWith("/admin")
+                  ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950"
+                  : "text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-500/10",
+              )}
+            >
+              <ShieldCheck className="h-4 w-4 shrink-0" />
+              <span>Admin Dashboard</span>
+            </Link>
+          ) : null}
         </nav>
 
         <div className="space-y-1.5 border-t border-zinc-200 p-3 dark:border-zinc-800">

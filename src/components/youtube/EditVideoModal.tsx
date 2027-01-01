@@ -1,21 +1,30 @@
 "use client";
 
-import { AlertCircle, Image as ImageIcon, Loader2, Save, X } from "lucide-react";
+import { AlertCircle, Eye, Image as ImageIcon, Loader2, Save, X } from "lucide-react";
 import type React from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Input, Modal, Select } from "@/components/ui";
-import { cn, isRtlText } from "@/lib/utils";
+import { appendDefaultDescription, cn, isRtlText } from "@/lib/utils";
 import type { RealYouTubeVideo } from "@/lib/youtube";
 import { YOUTUBE_CATEGORIES } from "./constants";
 
 export interface EditVideoModalProps {
   video: RealYouTubeVideo | null;
+  channelId?: string;
+  defaultDescription?: string;
   onClose: () => void;
   onSaved: (message: string) => void;
   onError: (message: string) => void;
 }
 
-export function EditVideoModal({ video, onClose, onSaved, onError }: EditVideoModalProps) {
+export function EditVideoModal({
+  video,
+  channelId,
+  defaultDescription = "",
+  onClose,
+  onSaved,
+  onError,
+}: EditVideoModalProps) {
   const thumbInputRef = useRef<HTMLInputElement>(null);
 
   const [title, setTitle] = useState("");
@@ -79,7 +88,8 @@ export function EditVideoModal({ video, onClose, onSaved, onError }: EditVideoMo
       fd.append("selfDeclaredMadeForKids", String(madeForKids));
       if (thumbnail) fd.append("thumbnail", thumbnail);
 
-      const res = await fetch(`/api/youtube/videos/${encodeURIComponent(video.id)}`, {
+      const qs = channelId && channelId !== "all" ? `?channelId=${encodeURIComponent(channelId)}` : "";
+      const res = await fetch(`/api/youtube/videos/${encodeURIComponent(video.id)}${qs}`, {
         method: "PATCH",
         body: fd,
       });
@@ -113,6 +123,10 @@ export function EditVideoModal({ video, onClose, onSaved, onError }: EditVideoMo
 
   const titleRtl = isRtlText(title);
   const descRtl = isRtlText(description);
+  const finalCombinedDescription = useMemo(
+    () => appendDefaultDescription(description, defaultDescription),
+    [description, defaultDescription],
+  );
 
   return (
     <Modal
@@ -192,6 +206,17 @@ export function EditVideoModal({ video, onClose, onSaved, onError }: EditVideoMo
               descRtl && "font-urdu text-right",
             )}
           />
+          {defaultDescription.trim() ? (
+            <div className="rounded-lg border border-zinc-200/80 bg-zinc-50/80 p-2.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-900/50">
+              <p className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
+                <Eye className="h-3 w-3" />
+                <span>Final Combined Description Preview (Channel Default appended at end)</span>
+              </p>
+              <p className="mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-zinc-600 dark:text-zinc-300">
+                {finalCombinedDescription}
+              </p>
+            </div>
+          ) : null}
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

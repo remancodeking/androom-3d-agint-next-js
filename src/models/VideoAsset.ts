@@ -45,7 +45,28 @@ export interface IPlatformStatusBlock {
   };
 }
 
+export interface IPostUploadChecklist {
+  mode: "short" | "video";
+  channelId?: string;
+  channelName?: string;
+  youtubeVideoId?: string;
+  studioUrl?: string;
+  relatedVideoId?: string;
+  relatedVideoTitle?: string;
+  playlistId?: string;
+  playlistTitle?: string;
+  infoCards?: Array<{
+    type: "video" | "playlist" | "link";
+    label: string;
+    timestamp: string;
+  }>;
+  endScreenNotes?: string;
+  completed?: boolean;
+  updatedAt?: Date;
+}
+
 export interface IVideoAsset extends Document {
+  userId?: Types.ObjectId | null;
   title: string;
   slug: string;
   description: string;
@@ -63,12 +84,14 @@ export interface IVideoAsset extends Document {
   folder: MediaFolder;
   status: VideoStatus;
   platformStatus: IPlatformStatusBlock;
+  postUploadChecklist?: IPostUploadChecklist;
   createdAt: Date;
   updatedAt: Date;
 }
 
 const VideoAssetSchema = new Schema<IVideoAsset>(
   {
+    userId: { type: Schema.Types.ObjectId, ref: "User", default: null, index: true },
     title: { type: String, required: true, trim: true },
     slug: { type: String, required: true, unique: true, lowercase: true, trim: true, index: true },
     description: { type: String, default: "" },
@@ -130,6 +153,30 @@ const VideoAssetSchema = new Schema<IVideoAsset>(
         postId: { type: String, default: "" },
         lastUpdatedAt: { type: Date },
       },
+    },
+    postUploadChecklist: {
+      mode: { type: String, enum: ["short", "video"] },
+      channelId: { type: String, default: "" },
+      channelName: { type: String, default: "" },
+      youtubeVideoId: { type: String, default: "" },
+      studioUrl: { type: String, default: "" },
+      relatedVideoId: { type: String, default: "" },
+      relatedVideoTitle: { type: String, default: "" },
+      playlistId: { type: String, default: "" },
+      playlistTitle: { type: String, default: "" },
+      infoCards: {
+        type: [
+          {
+            type: { type: String, enum: ["video", "playlist", "link"], default: "video" },
+            label: { type: String, default: "" },
+            timestamp: { type: String, default: "" },
+          },
+        ],
+        default: [],
+      },
+      endScreenNotes: { type: String, default: "" },
+      completed: { type: Boolean, default: false },
+      updatedAt: { type: Date },
     },
   },
   { timestamps: true },

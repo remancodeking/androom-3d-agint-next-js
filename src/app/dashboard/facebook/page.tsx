@@ -40,6 +40,10 @@ import {
 import { useChannelContext } from "@/components/channels/ChannelContext";
 import { PlatformAccountSelector } from "@/components/channels/PlatformAccountSelector";
 import { OtpConfirmModal } from "@/components/security/OtpConfirmModal";
+import {
+  CommentsViewerModal,
+  type CommentViewerTarget,
+} from "@/components/shared/CommentsViewerModal";
 import { TabDataActions } from "@/components/shared/TabDataActions";
 import {
   Badge,
@@ -62,7 +66,7 @@ import {
 import type { RealFacebookVideo } from "@/lib/facebook";
 import { cn, copyToClipboard, formatDuration, formatShortDate, isRtlText } from "@/lib/utils";
 
-type FacebookTab = "analytics" | "reels" | "videos" | "scheduled";
+type FacebookTab = "reels" | "analytics" | "videos" | "scheduled";
 
 interface FacebookAccountInfo {
   id: string;
@@ -74,6 +78,7 @@ interface FacebookAccountInfo {
   avatarUrl: string;
   bannerUrl: string;
   followersCount: number;
+  fanCount?: number;
   videoCount: number;
   viewCount: number;
   lastSyncedAt: string | null;
@@ -108,9 +113,11 @@ interface FacebookStatusData {
   libraryVideos: FacebookLibraryItem[];
   analytics: {
     totalFollowers: number;
+    totalPageLikes?: number;
     totalViews: number;
     totalLikes: number;
     totalComments: number;
+    totalShares?: number;
     totalVideos: number;
     totalReels: number;
     totalStandardVideos: number;
@@ -120,6 +127,8 @@ interface FacebookStatusData {
     pageVideoViews28d: number | null;
     pagePostEngagements28d: number | null;
   };
+  tokenExpired?: boolean;
+  warnings?: string[];
   apiError: string | null;
 }
 
@@ -137,9 +146,11 @@ function FacebookPageContent() {
   const [syncing, setSyncing] = useState(false);
   const [disconnectOtpOpen, setDisconnectOtpOpen] = useState(false);
   const [checklistOpen, setChecklistOpen] = useState(false);
-  const [tab, setTab] = useState<FacebookTab>("analytics");
+  // Reels (9:16) appears FIRST (before Analytics) and opens as default
+  const [tab, setTab] = useState<FacebookTab>("reels");
   const [search, setSearch] = useState("");
   const [copiedPageId, setCopiedPageId] = useState(false);
+  const [commentsTarget, setCommentsTarget] = useState<CommentViewerTarget | null>(null);
   const [bannerBroken, setBannerBroken] = useState(false);
   const [avatarBroken, setAvatarBroken] = useState(false);
 
@@ -353,9 +364,27 @@ function FacebookPageContent() {
                         <Heart className="h-3.5 w-3.5 text-zinc-400" />
                         {v.likeCount.toLocaleString()}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCommentsTarget({
+                            platform: "facebook",
+                            videoId: v.id,
+                            pageId: v.pageId,
+                            videoTitle: v.title,
+                            videoUrl: v.permalinkUrl,
+                            commentCount: v.commentCount,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono font-medium text-blue-600 transition-colors hover:bg-blue-50 hover:text-blue-700 dark:text-blue-400 dark:hover:bg-blue-500/10 cursor-pointer"
+                        title="View live Facebook comments & replies"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        <span>{v.commentCount.toLocaleString()}</span>
+                      </button>
                       <span className="inline-flex items-center gap-1 font-mono text-zinc-600 dark:text-zinc-300">
-                        <MessageCircle className="h-3.5 w-3.5 text-zinc-400" />
-                        {v.commentCount.toLocaleString()}
+                        <Share2 className="h-3.5 w-3.5 text-zinc-400" />
+                        {(v.shareCount ?? 0).toLocaleString()}
                       </span>
                     </div>
                     <div className="flex items-center gap-2 text-[11px] text-zinc-500">
@@ -386,6 +415,7 @@ function FacebookPageContent() {
                   <TableHead>Views</TableHead>
                   <TableHead>Likes</TableHead>
                   <TableHead>Comments</TableHead>
+                  <TableHead>Shares</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead className="text-right">Published</TableHead>
                 </TableRow>
@@ -453,7 +483,27 @@ function FacebookPageContent() {
                         {v.likeCount.toLocaleString()}
                       </TableCell>
                       <TableCell className="font-mono text-xs">
-                        {v.commentCount.toLocaleString()}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCommentsTarget({
+                              platform: "facebook",
+                              videoId: v.id,
+                              pageId: v.pageId,
+                              videoTitle: v.title,
+                              videoUrl: v.permalinkUrl,
+                              commentCount: v.commentCount,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-blue-600 transition-colors hover:bg-blue-50 hover:text-blue-700 dark:text-blue-400 dark:hover:bg-blue-500/10 cursor-pointer"
+                          title="View live Facebook comments & replies"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                          <span>{v.commentCount.toLocaleString()}</span>
+                        </button>
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">
+                        {(v.shareCount ?? 0).toLocaleString()}
                       </TableCell>
                       <TableCell>
                         <Badge
@@ -564,6 +614,26 @@ function FacebookPageContent() {
         </div>
       ) : null}
 
+      {data?.tokenExpired ? (
+        <div className="flex flex-col gap-2.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-3 text-xs text-red-800 sm:flex-row sm:items-center sm:justify-between dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              <strong>Facebook Page access token expired or revoked.</strong> Reconnect your
+              Facebook Page to resume syncing Reels, videos, comments, and insights.
+            </span>
+          </div>
+          {isConfigured ? (
+            <a href="/api/auth/facebook/connect" className="shrink-0">
+              <Button size="sm" variant="danger">
+                <Link2 className="h-3.5 w-3.5" />
+                <span>Reconnect Facebook Page</span>
+              </Button>
+            </a>
+          ) : null}
+        </div>
+      ) : null}
+
       {data?.apiError ? (
         <div className="flex flex-col gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-800 sm:flex-row sm:items-center sm:justify-between dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
           <div className="flex items-start gap-2">
@@ -583,6 +653,13 @@ function FacebookPageContent() {
               </Button>
             </a>
           ) : null}
+        </div>
+      ) : null}
+
+      {data?.warnings && data.warnings.length > 0 && !data.apiError ? (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>Partial sync notice: {data.warnings.join(" · ")}</span>
         </div>
       ) : null}
 
@@ -815,15 +892,20 @@ function FacebookPageContent() {
               </div>
 
               {/* Hero Live KPI Strip */}
-              <div className="mt-5 grid grid-cols-2 gap-3 border-t border-zinc-100 pt-4 sm:grid-cols-4 dark:border-zinc-800/80">
+              <div className="mt-5 grid grid-cols-2 gap-3 border-t border-zinc-100 pt-4 sm:grid-cols-5 dark:border-zinc-800/80">
                 <div>
                   <p className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                    <Users className="h-3.5 w-3.5" />
-                    <span>Followers</span>
+                    <Users className="h-3.5 w-3.5 text-blue-500" />
+                    <span>Page Followers</span>
                   </p>
                   <p className="mt-1 text-lg font-semibold text-zinc-950 dark:text-zinc-50">
                     {(analytics?.totalFollowers ?? 0).toLocaleString()}
                   </p>
+                  {typeof analytics?.totalPageLikes === "number" && analytics.totalPageLikes > 0 ? (
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {analytics.totalPageLikes.toLocaleString()} Page likes
+                    </p>
+                  ) : null}
                 </div>
                 <div>
                   <p className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
@@ -848,6 +930,15 @@ function FacebookPageContent() {
                 </div>
                 <div>
                   <p className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                    <Share2 className="h-3.5 w-3.5" />
+                    <span>Total Shares</span>
+                  </p>
+                  <p className="mt-1 text-lg font-semibold text-zinc-950 dark:text-zinc-50">
+                    {(analytics?.totalShares ?? 0).toLocaleString()}
+                  </p>
+                </div>
+                <div>
+                  <p className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
                     <TrendingUp className="h-3.5 w-3.5" />
                     <span>Engagement Rate</span>
                   </p>
@@ -856,25 +947,31 @@ function FacebookPageContent() {
                   </p>
                 </div>
               </div>
+
+              {/* Meta Followers API Transparency Note */}
+              <p className="mt-3 rounded-lg border border-zinc-200/70 bg-zinc-50/70 px-3 py-2 text-[11px] text-zinc-600 dark:border-zinc-800/80 dark:bg-zinc-900/50 dark:text-zinc-400">
+                Meta Graph API provides Page follower counts and aggregate metrics, but does not
+                expose a full list of individual Page followers.
+              </p>
             </CardContent>
           </Card>
 
-          {/* Tabs + Search */}
+          {/* Tabs + Search (Reels FIRST, BEFORE Analytics) */}
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <Tabs<FacebookTab>
               value={tab}
               onChange={setTab}
               options={[
                 {
-                  value: "analytics",
-                  label: "Analytics",
-                  icon: <BarChart3 className="h-4 w-4" />,
-                },
-                {
                   value: "reels",
                   label: "Reels (9:16)",
                   icon: <PlayCircle className="h-4 w-4" />,
                   count: reels.length,
+                },
+                {
+                  value: "analytics",
+                  label: "Analytics",
+                  icon: <BarChart3 className="h-4 w-4" />,
                 },
                 {
                   value: "videos",
@@ -907,7 +1004,24 @@ function FacebookPageContent() {
           {tab === "analytics" ? (
             <div className="space-y-4">
               {/* Secondary Analytics Metrics */}
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+                <Card>
+                  <CardContent className="p-4">
+                    <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
+                      <span>Page Followers</span>
+                      <Users className="h-4 w-4 text-blue-500" />
+                    </div>
+                    <p className="mt-2 text-2xl font-semibold text-zinc-950 dark:text-zinc-50">
+                      {(analytics?.totalFollowers ?? 0).toLocaleString()}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-zinc-500">
+                      {typeof analytics?.totalPageLikes === "number"
+                        ? `${analytics.totalPageLikes.toLocaleString()} Page likes`
+                        : "Aggregate Page audience"}
+                    </p>
+                  </CardContent>
+                </Card>
+
                 <Card>
                   <CardContent className="p-4">
                     <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
@@ -924,13 +1038,15 @@ function FacebookPageContent() {
                 <Card>
                   <CardContent className="p-4">
                     <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
-                      <span>Total Comments</span>
+                      <span>Comments &amp; Shares</span>
                       <MessageCircle className="h-4 w-4 text-blue-500" />
                     </div>
                     <p className="mt-2 text-2xl font-semibold text-zinc-950 dark:text-zinc-50">
                       {(analytics?.totalComments ?? 0).toLocaleString()}
                     </p>
-                    <p className="mt-0.5 text-[11px] text-zinc-500">Audience discussions</p>
+                    <p className="mt-0.5 text-[11px] text-zinc-500">
+                      {(analytics?.totalShares ?? 0).toLocaleString()} shares across videos
+                    </p>
                   </CardContent>
                 </Card>
 
@@ -1202,6 +1318,11 @@ function FacebookPageContent() {
           )}
         </>
       )}
+
+      <CommentsViewerModal
+        target={commentsTarget}
+        onClose={() => setCommentsTarget(null)}
+      />
 
       <OtpConfirmModal
         open={disconnectOtpOpen}

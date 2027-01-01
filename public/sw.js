@@ -1,4 +1,4 @@
-const CACHE_VERSION = "agent-studio-shell-v1";
+const CACHE_VERSION = "agent-studio-shell-v2";
 const CORE_SHELL_ASSETS = [
   "/manifest.json",
   "/icons/icon-192x192.png",
@@ -37,17 +37,13 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache live API data or OAuth routes
-  if (url.pathname.startsWith("/api/")) {
+  // Never intercept API routes or Next.js JS/CSS chunks (prevents stale-chunk hydration errors)
+  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/_next/")) {
     return;
   }
 
-  // Static app shell & icons: stale-while-revalidate
-  if (
-    url.pathname.startsWith("/_next/static/") ||
-    url.pathname.startsWith("/icons/") ||
-    url.pathname === "/manifest.json"
-  ) {
+  // Only cache PWA icons & manifest
+  if (url.pathname.startsWith("/icons/") || url.pathname === "/manifest.json") {
     event.respondWith(
       caches.open(CACHE_VERSION).then(async (cache) => {
         const cached = await cache.match(request);
@@ -60,17 +56,6 @@ self.addEventListener("fetch", (event) => {
           })
           .catch(() => cached);
         return cached || networkPromise;
-      }),
-    );
-    return;
-  }
-
-  // Navigations: network-first with cached fallback
-  if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request).catch(async () => {
-        const cached = await caches.match(request);
-        return cached || caches.match("/dashboard") || Response.error();
       }),
     );
   }

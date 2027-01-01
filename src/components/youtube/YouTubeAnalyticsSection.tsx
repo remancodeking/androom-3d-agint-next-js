@@ -5,8 +5,10 @@ import {
   Clock,
   Compass,
   Eye,
+  Globe2,
   Heart,
   Link2,
+  MonitorSmartphone,
   MousePointerClick,
   Share2,
   TrendingUp,
@@ -24,10 +26,29 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { MiniSparkline, TrafficSourcesMiniList } from "@/components/shared/MiniCharts";
+import {
+  MiniMetricBar,
+  MiniSparkline,
+  TrafficSourcesMiniList,
+} from "@/components/shared/MiniCharts";
 import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui";
 import { formatDuration } from "@/lib/utils";
 import type { RealYouTubeVideo, YouTubeAnalyticsBundle } from "@/lib/youtube";
+
+const COUNTRY_NAMES =
+  typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function"
+    ? new Intl.DisplayNames(["en"], { type: "region" })
+    : null;
+
+function resolveCountryName(code: string): string {
+  const clean = code.trim().toUpperCase();
+  if (!clean) return "Unknown";
+  try {
+    return COUNTRY_NAMES?.of(clean) || clean;
+  } catch {
+    return clean;
+  }
+}
 
 export interface YouTubeAnalyticsSectionProps {
   analytics: YouTubeAnalyticsBundle;
@@ -398,6 +419,106 @@ export function YouTubeAnalyticsSection({
                   : "Processing traffic sources..."
               }
             />
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Country / Geography & Device Types Analytics Row */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+        {/* Top Countries (dimensions=country) */}
+        <Card className="lg:col-span-2">
+          <CardHeader className="pb-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Globe2 className="h-4 w-4 text-zinc-500" />
+                <CardTitle className="text-sm">Audience Geography (Top Countries)</CardTitle>
+              </div>
+              <Badge variant="neutral">
+                {(analytics.countries || []).length} countries ({analytics.rangeDays}d)
+              </Badge>
+            </div>
+            <CardDescription>
+              Channel views, watch time, retention &amp; subscribers gained by country (YouTube Analytics API).
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="pt-1">
+            {analytics.countries && analytics.countries.length > 0 ? (
+              <div className="space-y-2.5">
+                {analytics.countries.slice(0, 10).map((c) => (
+                  <div key={c.country} className="space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="inline-flex h-5 w-8 shrink-0 items-center justify-center rounded border border-zinc-200 bg-zinc-50 font-mono text-[10px] font-semibold text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
+                          {c.country}
+                        </span>
+                        <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+                          {resolveCountryName(c.country)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-zinc-600 dark:text-zinc-400">
+                        <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                          {c.views.toLocaleString()} views ({c.sharePct}%)
+                        </span>
+                        <span>{formatWatchTime(c.watchTimeMin)}</span>
+                        {c.averageViewPercentage > 0 ? (
+                          <span>{c.averageViewPercentage}% ret</span>
+                        ) : null}
+                        {c.subscribersGained > 0 ? (
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            +{c.subscribersGained} subs
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+                    <MiniMetricBar percent={c.sharePct} colorClass="bg-sky-500" />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-lg border border-dashed border-zinc-200 px-3 py-6 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                {analytics.scopeMissing
+                  ? "Reconnect YouTube above (yt-analytics.readonly) to unlock country-level geography analytics."
+                  : "Country analytics are processing or no country data is recorded in this 28-day window yet."}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Device Types Breakdown (dimensions=deviceType) */}
+        <Card>
+          <CardHeader className="pb-2">
+            <div className="flex items-center gap-2">
+              <MonitorSmartphone className="h-4 w-4 text-zinc-500" />
+              <CardTitle className="text-sm">Device Types</CardTitle>
+            </div>
+            <CardDescription>
+              Mobile, Desktop, TV &amp; Tablet playback ({analytics.rangeDays}d)
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="pt-1">
+            {analytics.deviceTypes && analytics.deviceTypes.length > 0 ? (
+              <div className="space-y-2.5">
+                {analytics.deviceTypes.map((d) => (
+                  <div key={d.deviceType} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-medium text-zinc-800 dark:text-zinc-200">
+                        {d.label}
+                      </span>
+                      <span className="shrink-0 font-mono text-[11px] text-zinc-600 dark:text-zinc-400">
+                        {d.views.toLocaleString()} ({d.sharePct}%)
+                      </span>
+                    </div>
+                    <MiniMetricBar percent={d.sharePct} colorClass="bg-emerald-500" />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-lg border border-dashed border-zinc-200 px-3 py-6 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                {analytics.scopeMissing
+                  ? "Grant Analytics access to view device breakdown."
+                  : "Processing device breakdown..."}
+              </div>
+            )}
           </CardContent>
         </Card>
       </div>

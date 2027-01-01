@@ -1,14 +1,22 @@
 "use client";
 
-import { Download, Film, ImagePlus, Loader2, Play, Smartphone, Tv2 } from "lucide-react";
+import { Download, ImagePlus, Loader2, Play, Smartphone, Tv2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { VideoThumbnail } from "@/components/shared/VideoThumbnail";
 import { Badge, Button, Modal } from "@/components/ui";
 import { cn, formatDuration, isRtlText } from "@/lib/utils";
 import type { MediaLibraryItem } from "./types";
 
-function getCloudinaryVideoPoster(cloudinaryUrl: string): string {
-  if (!cloudinaryUrl || !cloudinaryUrl.includes("/video/upload/")) return "";
-  return cloudinaryUrl.replace(/\.(mp4|mov|webm|mkv)(\?.*)?$/i, ".jpg");
+function getMediaStreamUrl(item: MediaLibraryItem): string {
+  const url = (item.cloudinaryUrl || "").trim();
+  // Keep legacy external URLs (e.g. res.cloudinary.com) intact instead of routing through R2 proxy
+  if (/^https?:\/\//i.test(url) && !url.includes("/api/media/r2-file") && !url.includes("/api/public/media")) {
+    return url;
+  }
+  if (item.cloudinaryPublicId && !/^https?:\/\//i.test(item.cloudinaryPublicId)) {
+    return `/api/media/r2-file?key=${encodeURIComponent(item.cloudinaryPublicId)}`;
+  }
+  return url;
 }
 
 export interface MediaCardPreviewProps {
@@ -27,11 +35,12 @@ export function MediaCardPreview({
   const videoRef = useRef<HTMLVideoElement>(null);
   const [hoverPlaying, setHoverPlaying] = useState(false);
 
-  const posterSrc = item.thumbnailUrl || getCloudinaryVideoPoster(item.cloudinaryUrl);
+  const streamSrc = getMediaStreamUrl(item);
+  const posterSrc = item.thumbnailUrl || "";
 
   const handleMouseEnter = () => {
     const v = videoRef.current;
-    if (!v || !item.cloudinaryUrl) return;
+    if (!v || !streamSrc) return;
     v.currentTime = 0;
     const playPromise = v.play();
     if (playPromise && typeof playPromise.then === "function") {
@@ -69,10 +78,10 @@ export function MediaCardPreview({
       className="group relative aspect-video w-full overflow-hidden border-b border-zinc-200 bg-zinc-950 dark:border-zinc-800 cursor-pointer"
     >
       {/* Background Muted Hover-to-Play Video */}
-      {item.cloudinaryUrl ? (
+      {streamSrc ? (
         <video
           ref={videoRef}
-          src={item.cloudinaryUrl}
+          src={streamSrc}
           muted
           loop
           playsInline
@@ -84,28 +93,20 @@ export function MediaCardPreview({
         />
       ) : null}
 
-      {/* Attached Thumbnail / Poster Image (fades out cleanly while hover-playing) */}
-      {posterSrc ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={posterSrc}
+      {/* Attached Thumbnail OR Automatic 2.5s Video Frame Preview */}
+      <div
+        className={cn(
+          "relative z-10 h-full w-full transition-opacity duration-200",
+          hoverPlaying ? "opacity-0" : "opacity-100",
+        )}
+      >
+        <VideoThumbnail
+          thumbnailUrl={posterSrc}
+          videoUrl={streamSrc}
           alt={item.title}
-          className={cn(
-            "relative z-10 h-full w-full object-cover transition-opacity duration-200",
-            hoverPlaying ? "opacity-0" : "opacity-100",
-          )}
+          fallbackLabel={`${item.aspectRatio} MP4`}
         />
-      ) : (
-        <div
-          className={cn(
-            "relative z-10 flex h-full w-full flex-col items-center justify-center text-zinc-500 transition-opacity duration-200",
-            hoverPlaying ? "opacity-0" : "opacity-100",
-          )}
-        >
-          <Film className="h-6 w-6" />
-          <span className="mt-1 text-[10px] uppercase tracking-wider">{item.aspectRatio} MP4</span>
-        </div>
-      )}
+      </div>
 
       {/* Centered Translucent Play Button */}
       <div
@@ -291,7 +292,7 @@ export function MediaPlayerModal({
               <div className="aspect-[9/16] h-[62vh] max-h-[600px] max-w-full overflow-hidden rounded-2xl border border-zinc-200 bg-black shadow-lg dark:border-zinc-800">
                 <video
                   key={item.id}
-                  src={item.cloudinaryUrl}
+                  src={getMediaStreamUrl(item)}
                   poster={item.thumbnailUrl || undefined}
                   controls
                   autoPlay

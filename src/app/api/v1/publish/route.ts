@@ -6,6 +6,7 @@ import {
   runPreFlightChecks,
 } from "@/lib/channel-presets";
 import { syncCloudinaryPlatformMetadata } from "@/lib/cloudinary";
+import { extractR2Key, isR2AssetUrlOrKey, r2Storage } from "@/lib/r2Storage";
 import { sendAlertEmail } from "@/lib/resend";
 import { ensureFreshChannelToken } from "@/lib/token-queue";
 import { buildCloudinaryShortUrl, ensureShortsHashtag, ensureShortsTag } from "@/lib/utils";
@@ -348,12 +349,25 @@ export async function POST(request: NextRequest) {
   let videoBytes: ArrayBuffer;
   let videoMime = "video/mp4";
   try {
-    const r = await fetch(videoUrl);
-    if (!r.ok) throw new Error(`Could not fetch Cloudinary video (HTTP ${r.status}).`);
-    videoMime = r.headers.get("content-type")?.split(";")[0] || "video/mp4";
-    videoBytes = await r.arrayBuffer();
+    const r2Key = isR2AssetUrlOrKey(videoUrl, asset?.cloudinaryPublicId)
+      ? extractR2Key(asset?.cloudinaryPublicId || videoUrl)
+      : null;
+
+    if (r2Key && r2Storage.isConfigured()) {
+      const obj = await r2Storage.getObjectBuffer(r2Key);
+      videoMime = obj.contentType || "video/mp4";
+      videoBytes = obj.buffer.buffer.slice(
+        obj.buffer.byteOffset,
+        obj.buffer.byteOffset + obj.buffer.byteLength,
+      ) as ArrayBuffer;
+    } else {
+      const r = await fetch(videoUrl);
+      if (!r.ok) throw new Error(`Could not fetch stored video (HTTP ${r.status}).`);
+      videoMime = r.headers.get("content-type")?.split(";")[0] || "video/mp4";
+      videoBytes = await r.arrayBuffer();
+    }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to download video from Cloudinary.";
+    const msg = err instanceof Error ? err.message : "Failed to download video from media storage.";
     job.status = "failed";
     job.errorMessage = msg;
     await job.save();

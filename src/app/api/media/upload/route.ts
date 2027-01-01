@@ -46,7 +46,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         error:
-          "Cloudinary credentials are missing in .env.local (CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET).",
+          "Cloudflare R2 credentials are missing in .env.local (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME).",
       },
       { status: 503 },
     );
@@ -114,6 +114,7 @@ export async function POST(request: NextRequest) {
       const aspectRatio = body.aspectRatio === "16:9" ? "16:9" : "9:16";
 
       const created = await VideoAsset.create({
+        userId: session.sub,
         title,
         slug: makeUniqueSlug(title),
         description: String(body.description || "").trim(),
@@ -202,6 +203,7 @@ export async function POST(request: NextRequest) {
         : "9:16";
 
     const created = await VideoAsset.create({
+      userId: session.sub,
       title,
       slug: makeUniqueSlug(title),
       description,

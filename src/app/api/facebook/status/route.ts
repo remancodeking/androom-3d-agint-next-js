@@ -33,6 +33,7 @@ export async function GET(request: NextRequest) {
     avatarUrl: string;
     bannerUrl: string;
     followersCount: number;
+    fanCount: number;
     videoCount: number;
     viewCount: number;
     lastSyncedAt: string | null;
@@ -57,6 +58,9 @@ export async function GET(request: NextRequest) {
     pagePostEngagements28d: null,
   };
   let apiError: string | null = null;
+  let tokenExpired = false;
+  const warnings: string[] = [];
+  const fanCountByPageId = new Map<string, number>();
 
   if (isDatabaseConfigured()) {
     await connectDB();
@@ -103,6 +107,12 @@ export async function GET(request: NextRequest) {
           if (vidsRes.apiError && !apiError) {
             apiError = vidsRes.apiError;
           }
+          if (vidsRes.tokenExpired) {
+            tokenExpired = true;
+          }
+          if (vidsRes.warnings?.length) {
+            warnings.push(...vidsRes.warnings);
+          }
 
           liveVideos.push(...vidsRes.videos);
 
@@ -115,6 +125,7 @@ export async function GET(request: NextRequest) {
             doc.avatarUrl = profile.avatarUrl || doc.avatarUrl || "";
             doc.bannerUrl = profile.bannerUrl || doc.bannerUrl || "";
             doc.subscriberCount = profile.followersCount;
+            fanCountByPageId.set(doc._id.toString(), profile.fanCount);
           }
           doc.videoCount = vidsRes.videos.length;
           doc.viewCount = pageViewsSum;
@@ -164,6 +175,7 @@ export async function GET(request: NextRequest) {
       avatarUrl: doc.avatarUrl || "",
       bannerUrl: doc.bannerUrl || "",
       followersCount: doc.subscriberCount ?? 0,
+      fanCount: fanCountByPageId.get(doc._id.toString()) ?? doc.subscriberCount ?? 0,
       videoCount: doc.videoCount ?? 0,
       viewCount: doc.viewCount ?? 0,
       lastSyncedAt: doc.lastSyncedAt ? new Date(doc.lastSyncedAt).toISOString() : null,
@@ -181,6 +193,7 @@ export async function GET(request: NextRequest) {
           avatarUrl: accounts[0].avatarUrl,
           bannerUrl: accounts[0].bannerUrl,
           followersCount: accounts.reduce((s, a) => s + a.followersCount, 0),
+          fanCount: accounts.reduce((s, a) => s + a.fanCount, 0),
           videoCount: liveVideos.length,
           viewCount: liveVideos.reduce((s, v) => s + v.viewCount, 0),
           lastSyncedAt: new Date().toISOString(),
@@ -228,11 +241,14 @@ export async function GET(request: NextRequest) {
   const totalViews = liveVideos.reduce((s, v) => s + v.viewCount, 0);
   const totalLikes = liveVideos.reduce((s, v) => s + v.likeCount, 0);
   const totalComments = liveVideos.reduce((s, v) => s + v.commentCount, 0);
+  const totalShares = liveVideos.reduce((s, v) => s + (v.shareCount || 0), 0);
   const totalReels = liveVideos.filter((v) => v.isReel).length;
   const totalStandardVideos = liveVideos.filter((v) => !v.isReel).length;
   const avgViewsPerVideo = liveVideos.length > 0 ? Math.round(totalViews / liveVideos.length) : 0;
   const engagementRate =
-    totalViews > 0 ? Number((((totalLikes + totalComments) / totalViews) * 100).toFixed(2)) : 0;
+    totalViews > 0
+      ? Number((((totalLikes + totalComments + totalShares) / totalViews) * 100).toFixed(2))
+      : 0;
 
   return NextResponse.json({
     configured: cfg.configured,
@@ -247,9 +263,11 @@ export async function GET(request: NextRequest) {
     libraryVideos,
     analytics: {
       totalFollowers: selectedAccount?.followersCount ?? 0,
+      totalPageLikes: selectedAccount?.fanCount ?? 0,
       totalViews,
       totalLikes,
       totalComments,
+      totalShares,
       totalVideos: liveVideos.length,
       totalReels,
       totalStandardVideos,
@@ -257,6 +275,8 @@ export async function GET(request: NextRequest) {
       engagementRate,
       ...insights,
     },
+    tokenExpired,
+    warnings,
     apiError,
   });
 }

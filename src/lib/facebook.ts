@@ -98,13 +98,33 @@ export interface RealFacebookVideo {
   viewCount: number;
   likeCount: number;
   commentCount: number;
+  shareCount: number;
   source: "facebook_live";
+}
+
+export interface FacebookCommentItem {
+  id: string;
+  authorName: string;
+  authorAvatar: string;
+  text: string;
+  likeCount: number;
+  replyCount: number;
+  publishedAt: string;
+  replies: Array<{
+    id: string;
+    authorName: string;
+    authorAvatar: string;
+    text: string;
+    likeCount: number;
+    publishedAt: string;
+  }>;
 }
 
 export interface FacebookPageInsightsSummary {
   pageImpressions28d: number | null;
   pageVideoViews28d: number | null;
   pagePostEngagements28d: number | null;
+  pageFollows28d?: number | null;
 }
 
 export async function verifyFacebookPageToken(
@@ -276,6 +296,7 @@ interface RawGraphVideoNode {
   thumbnails?: { data?: Array<{ uri?: string; is_preferred?: boolean; width?: number; height?: number }> };
   likes?: { summary?: { total_count?: number } };
   comments?: { summary?: { total_count?: number } };
+  shares?: { count?: number };
   video_insights?: { data?: Array<{ name?: string; values?: Array<{ value?: number }> }> };
 }
 
@@ -362,6 +383,7 @@ function normalizeGraphVideo(
     viewCount,
     likeCount: Number(raw.likes?.summary?.total_count ?? 0),
     commentCount: Number(raw.comments?.summary?.total_count ?? 0),
+    shareCount: Number(raw.shares?.count ?? 0),
     source: "facebook_live",
   };
 }
@@ -369,47 +391,75 @@ function normalizeGraphVideo(
 async function fetchEdgeVideos(
   edgeUrl: string,
   fieldsList: string[],
-): Promise<{ nodes: RawGraphVideoNode[]; error: string | null }> {
+  maxPages = 5,
+): Promise<{ nodes: RawGraphVideoNode[]; error: string | null; tokenExpired: boolean }> {
   let lastError: string | null = null;
+  let tokenExpired = false;
+
   for (const fields of fieldsList) {
-    const url = `${edgeUrl}&fields=${encodeURIComponent(fields)}`;
-    const res = await fetch(url, { cache: "no-store" });
-    const json = (await res.json().catch(() => ({}))) as {
-      data?: RawGraphVideoNode[];
-      error?: { message?: string; code?: number };
-    };
-    if (res.ok && Array.isArray(json.data)) {
-      return { nodes: json.data, error: null };
+    let nextUrl: string | null = `${edgeUrl}&fields=${encodeURIComponent(fields)}`;
+    const collected: RawGraphVideoNode[] = [];
+    let page = 0;
+    let fieldSucceeded = false;
+
+    while (nextUrl && page < maxPages) {
+      const res = await fetch(nextUrl, { cache: "no-store" });
+      const json = (await res.json().catch(() => ({}))) as {
+        data?: RawGraphVideoNode[];
+        paging?: { next?: string };
+        error?: { message?: string; code?: number };
+      };
+      if (res.ok && Array.isArray(json.data)) {
+        fieldSucceeded = true;
+        collected.push(...json.data);
+        nextUrl = json.paging?.next || null;
+        page += 1;
+        continue;
+      }
+
+      lastError = json.error?.message || `Meta Graph API HTTP ${res.status}`;
+      if (json.error?.code === 190) {
+        tokenExpired = true;
+        return { nodes: collected, error: lastError, tokenExpired: true };
+      }
+      // If page 1 failed for this field set, try next simpler field set; if page 2+ failed, keep what we have
+      break;
     }
-    lastError = json.error?.message || `Meta Graph API HTTP ${res.status}`;
-    // If invalid token / OAuth error (code 190), stop trying fallback fields immediately
-    if (json.error?.code === 190) {
-      return { nodes: [], error: lastError };
+
+    if (fieldSucceeded) {
+      return { nodes: collected, error: null, tokenExpired: false };
     }
   }
-  return { nodes: [], error: lastError };
+  return { nodes: [], error: lastError, tokenExpired };
 }
 
 /**
- * Fetches ALL live Facebook Page Videos AND Page Reels (including videos uploaded BEFORE connecting)
- * along with thumbnails, duration, views, likes, comments, and scheduled status.
+ * Fetches ALL live Facebook Page Videos AND Page Reels (paginated across pages)
+ * along with thumbnails, duration, views, likes, comments, shares, and scheduled status.
  */
 export async function fetchFacebookPageVideos(
   pageId: string,
   pageAccessToken: string,
   pageName?: string,
   limit = 50,
-): Promise<{ videos: RealFacebookVideo[]; apiError: string | null }> {
+): Promise<{
+  videos: RealFacebookVideo[];
+  apiError: string | null;
+  warnings: string[];
+  tokenExpired: boolean;
+}> {
   const tokenParam = `limit=${limit}&access_token=${encodeURIComponent(pageAccessToken)}`;
 
-  // Try rich fields first (including views, insights, likes, comments, thumbnails), gracefully fall back if restricted
+  // Try rich fields first (including views, insights, likes, comments, shares, thumbnails), gracefully fall back if restricted
   const videoFields = [
+    "id,title,description,length,created_time,permalink_url,picture,published,scheduled_publish_time,views,status,format,thumbnails{uri,is_preferred},likes.summary(true).limit(0),comments.summary(true).limit(0),shares,video_insights.metric(total_video_views)",
     "id,title,description,length,created_time,permalink_url,picture,published,scheduled_publish_time,views,status,format,thumbnails{uri,is_preferred},likes.summary(true).limit(0),comments.summary(true).limit(0),video_insights.metric(total_video_views)",
     "id,title,description,length,created_time,permalink_url,picture,published,scheduled_publish_time,views,status,format,thumbnails{uri,is_preferred},likes.summary(true).limit(0),comments.summary(true).limit(0)",
     "id,title,description,length,created_time,permalink_url,picture,published,status,thumbnails{uri,is_preferred}",
   ];
 
   const reelFields = [
+    "id,description,length,created_time,permalink_url,picture,published,views,status,thumbnails{uri,is_preferred},likes.summary(true).limit(0),comments.summary(true).limit(0),shares,video_insights.metric(blue_reels_play_count)",
     "id,description,length,created_time,permalink_url,picture,published,views,status,thumbnails{uri,is_preferred},likes.summary(true).limit(0),comments.summary(true).limit(0),video_insights.metric(blue_reels_play_count)",
     "id,description,length,created_time,permalink_url,picture,published,views,status,thumbnails{uri,is_preferred},likes.summary(true).limit(0),comments.summary(true).limit(0)",
     "id,description,length,created_time,permalink_url,picture,status,thumbnails{uri,is_preferred}",
@@ -427,7 +477,6 @@ export async function fetchFacebookPageVideos(
     if (norm) byId.set(norm.id, norm);
   }
 
-  // Merge Reels (preferring Reel flag and higher metrics if the same video appears in both edges)
   for (const raw of reelsRes.nodes) {
     const norm = normalizeGraphVideo(raw, pageId, pageName, true);
     if (!norm) continue;
@@ -441,6 +490,7 @@ export async function fetchFacebookPageVideos(
         viewCount: Math.max(existing.viewCount, norm.viewCount),
         likeCount: Math.max(existing.likeCount, norm.likeCount),
         commentCount: Math.max(existing.commentCount, norm.commentCount),
+        shareCount: Math.max(existing.shareCount, norm.shareCount),
       });
     } else {
       byId.set(norm.id, norm);
@@ -451,13 +501,105 @@ export async function fetchFacebookPageVideos(
     (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime(),
   );
 
-  // Only surface an error if BOTH edges failed AND zero videos were returned
-  const apiError =
-    videos.length === 0 && standardRes.error && reelsRes.error
-      ? standardRes.error
-      : null;
+  const warnings: string[] = [];
+  if (standardRes.error && !reelsRes.error) {
+    warnings.push(`Standard Videos edge note: ${standardRes.error}`);
+  }
+  if (reelsRes.error && !standardRes.error) {
+    warnings.push(`Reels edge note: ${reelsRes.error}`);
+  }
 
-  return { videos, apiError };
+  const tokenExpired = standardRes.tokenExpired || reelsRes.tokenExpired;
+  const apiError =
+    tokenExpired
+      ? standardRes.error || reelsRes.error || "Facebook Page access token expired."
+      : videos.length === 0 && standardRes.error && reelsRes.error
+        ? standardRes.error
+        : null;
+
+  return { videos, apiError, warnings, tokenExpired };
+}
+
+/**
+ * Fetches live comments + inline replies for a Facebook video or Reel.
+ */
+export async function fetchFacebookVideoComments(
+  videoId: string,
+  pageAccessToken: string,
+  afterCursor?: string,
+): Promise<{
+  comments: FacebookCommentItem[];
+  nextCursor: string | null;
+  error: string | null;
+}> {
+  const fields =
+    "id,message,created_time,like_count,comment_count,from{id,name,picture.type(small)},comments.limit(5){id,message,created_time,like_count,from{id,name,picture.type(small)}}";
+  const qs = new URLSearchParams({
+    fields,
+    limit: "50",
+    order: "reverse_chronological",
+    access_token: pageAccessToken,
+  });
+  if (afterCursor) qs.set("after", afterCursor);
+
+  const res = await fetch(
+    `${FB_GRAPH_BASE}/${encodeURIComponent(videoId)}/comments?${qs.toString()}`,
+    { cache: "no-store" },
+  );
+
+  const json = (await res.json().catch(() => ({}))) as {
+    data?: Array<{
+      id: string;
+      message?: string;
+      created_time?: string;
+      like_count?: number;
+      comment_count?: number;
+      from?: { id?: string; name?: string; picture?: { data?: { url?: string } } };
+      comments?: {
+        data?: Array<{
+          id: string;
+          message?: string;
+          created_time?: string;
+          like_count?: number;
+          from?: { id?: string; name?: string; picture?: { data?: { url?: string } } };
+        }>;
+      };
+    }>;
+    paging?: { cursors?: { after?: string }; next?: string };
+    error?: { message?: string };
+  };
+
+  if (!res.ok) {
+    return {
+      comments: [],
+      nextCursor: null,
+      error: json.error?.message || `Failed to load Facebook comments (HTTP ${res.status}).`,
+    };
+  }
+
+  const comments: FacebookCommentItem[] = (json.data || []).map((c) => ({
+    id: c.id,
+    authorName: c.from?.name || "Facebook User",
+    authorAvatar: c.from?.picture?.data?.url || "",
+    text: c.message || "",
+    likeCount: Number(c.like_count ?? 0),
+    replyCount: Number(c.comment_count ?? c.comments?.data?.length ?? 0),
+    publishedAt: c.created_time || "",
+    replies: (c.comments?.data || []).map((r) => ({
+      id: r.id,
+      authorName: r.from?.name || "Facebook User",
+      authorAvatar: r.from?.picture?.data?.url || "",
+      text: r.message || "",
+      likeCount: Number(r.like_count ?? 0),
+      publishedAt: r.created_time || "",
+    })),
+  }));
+
+  return {
+    comments,
+    nextCursor: json.paging?.next ? json.paging?.cursors?.after || null : null,
+    error: null,
+  };
 }
 
 /**

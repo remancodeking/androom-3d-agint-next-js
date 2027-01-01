@@ -231,7 +231,7 @@ export async function runBackgroundMaintenance(force = false): Promise<{
             videoAssetId: asset._id,
             videoTitle: asset.title,
             status: "success",
-            reason: `Auto-deleted heavy MP4 from Cloudinary ${days}d after publish (DB title, thumbnail, and live URL preserved).`,
+            reason: `Auto-deleted heavy MP4 from Cloudflare R2 ${days}d after publish (DB title, thumbnail, and live URL preserved).`,
           }).catch(() => undefined);
         }
       }

@@ -16,8 +16,8 @@ export async function middleware(request: NextRequest) {
   const accessPayload = accessToken ? await verifyAccessToken(accessToken) : null;
   const refreshPayload = !accessPayload && refreshToken ? await verifyRefreshToken(refreshToken) : null;
 
-  // Protected dashboard routes
-  if (pathname.startsWith("/dashboard")) {
+  // Protected dashboard & admin routes
+  if (pathname.startsWith("/dashboard") || pathname.startsWith("/admin")) {
     if (accessPayload) {
       return NextResponse.next();
     }
@@ -28,13 +28,13 @@ export async function middleware(request: NextRequest) {
       return NextResponse.redirect(refreshUrl);
     }
 
-    const loginUrl = buildAppUrl("/", request);
+    const loginUrl = buildAppUrl("/login", request);
     loginUrl.searchParams.set("from", `${pathname}${search}`);
     return NextResponse.redirect(loginUrl);
   }
 
-  // Public auth routes (`/` and `/signup`): redirect authenticated users straight to `/dashboard`
-  if (pathname === "/" || pathname === "/signup") {
+  // Public auth routes (`/login` and `/signup`): redirect authenticated users straight to `/dashboard`
+  if (pathname === "/login" || pathname === "/signup") {
     if (accessPayload) {
       return NextResponse.redirect(buildAppUrl("/dashboard", request));
     }
@@ -50,5 +50,5 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/", "/signup", "/dashboard/:path*"],
+  matcher: ["/login", "/signup", "/dashboard/:path*", "/admin/:path*"],
 };

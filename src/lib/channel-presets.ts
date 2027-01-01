@@ -1,10 +1,13 @@
 import type { Types } from "mongoose";
+import { appendDefaultDescription } from "@/lib/utils";
 import {
   DEFAULT_CHANNEL_SETTINGS,
   UploadJob,
   VideoAsset,
   type IChannelSettings,
 } from "@/models";
+
+export { appendDefaultDescription };
 
 export interface PreFlightResult {
   passed: boolean;
@@ -31,8 +34,8 @@ export function normalizeChannelSettings(
 }
 
 /**
- * Applies channel default metadata presets (title prefix/suffix, appended footer,
- * default hashtags, AI disclosure label, and default category) without overwriting custom text.
+ * Applies channel default metadata presets (title prefix/suffix, default hashtags,
+ * default description ALWAYS appended to the very END, AI disclosure label, and category).
  */
 export function applyChannelMetadataPresets(input: {
   title: string;
@@ -55,14 +58,8 @@ export function applyChannelMetadataPresets(input: {
   }
 
   let description = (input.description || "").trim();
-  if (s.descriptionFooter?.trim()) {
-    const footer = s.descriptionFooter.trim();
-    if (!description.includes(footer)) {
-      description = description ? `${description}\n\n${footer}` : footer;
-    }
-  }
 
-  // Append default hashtags cleanly without duplicating existing ones
+  // Append default hashtags BEFORE the default description so Default Description is strictly LAST
   const normalizedHashtags = s.defaultHashtags
     .map((h) => (h.startsWith("#") ? h : `#${h.replace(/\s+/g, "")}`))
     .filter(Boolean);
@@ -74,6 +71,9 @@ export function applyChannelMetadataPresets(input: {
       ? `${description}\n\n${missingHashtags.join(" ")}`
       : missingHashtags.join(" ");
   }
+
+  // Strictly append Default Description to the VERY END (bottom)
+  description = appendDefaultDescription(description, s.descriptionFooter);
 
   // Merge tags with default hashtags (stripped of `#`)
   const tagSet = new Map<string, string>();

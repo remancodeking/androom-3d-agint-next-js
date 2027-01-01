@@ -133,12 +133,16 @@ export interface YouTubeChannelSummary {
   videoCount: number;
   viewCount: number;
   uploadsPlaylistId: string;
+  privacyStatus?: string;
+  isLinked?: boolean;
+  longUploadsStatus?: string;
+  madeForKids?: boolean;
 }
 
 export async function fetchMyYouTubeChannel(
   accessToken: string,
 ): Promise<YouTubeChannelSummary | null> {
-  const url = `${YT_API_BASE}/channels?part=snippet,statistics,brandingSettings,contentDetails&mine=true`;
+  const url = `${YT_API_BASE}/channels?part=snippet,statistics,brandingSettings,contentDetails,status&mine=true`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
     cache: "no-store",
@@ -178,6 +182,12 @@ export async function fetchMyYouTubeChannel(
       contentDetails?: {
         relatedPlaylists?: { uploads?: string };
       };
+      status?: {
+        privacyStatus?: string;
+        isLinked?: boolean;
+        longUploadsStatus?: string;
+        madeForKids?: boolean;
+      };
     }>;
   };
 
@@ -211,6 +221,10 @@ export async function fetchMyYouTubeChannel(
     videoCount: Number(first.statistics?.videoCount || 0),
     viewCount: Number(first.statistics?.viewCount || 0),
     uploadsPlaylistId: first.contentDetails?.relatedPlaylists?.uploads || "",
+    privacyStatus: first.status?.privacyStatus || "public",
+    isLinked: Boolean(first.status?.isLinked),
+    longUploadsStatus: first.status?.longUploadsStatus || "",
+    madeForKids: Boolean(first.status?.madeForKids),
   };
 }
 
@@ -247,95 +261,124 @@ export interface RealYouTubeVideo {
 export async function fetchMyYouTubeVideos(
   accessToken: string,
   uploadsPlaylistId: string,
+  maxTotal = 500,
 ): Promise<RealYouTubeVideo[]> {
   if (!uploadsPlaylistId) return [];
 
-  const listUrl = `${YT_API_BASE}/playlistItems?part=contentDetails&playlistId=${encodeURIComponent(
-    uploadsPlaylistId,
-  )}&maxResults=25`;
+  // Full pagination across playlistItems (50 per page) so zero videos are truncated
+  const videoIds: string[] = [];
+  let pageToken = "";
+  let pageCount = 0;
 
-  const listRes = await fetch(listUrl, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-    cache: "no-store",
-  });
+  while (videoIds.length < maxTotal && pageCount < 10) {
+    const qs = new URLSearchParams({
+      part: "contentDetails",
+      playlistId: uploadsPlaylistId,
+      maxResults: "50",
+    });
+    if (pageToken) qs.set("pageToken", pageToken);
 
-  if (!listRes.ok) {
-    // 404 can happen on brand-new channels with 0 uploads
-    if (listRes.status === 404) return [];
-    const errText = await listRes.text().catch(() => "");
-    throw new Error(`YouTube uploads fetch failed (HTTP ${listRes.status}): ${errText.slice(0, 200)}`);
+    const listRes = await fetch(`${YT_API_BASE}/playlistItems?${qs.toString()}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+    });
+
+    if (!listRes.ok) {
+      if (listRes.status === 404) break;
+      const errText = await listRes.text().catch(() => "");
+      throw new Error(
+        `YouTube uploads fetch failed (HTTP ${listRes.status}): ${errText.slice(0, 200)}`,
+      );
+    }
+
+    const listJson = (await listRes.json()) as {
+      nextPageToken?: string;
+      items?: Array<{ contentDetails?: { videoId?: string } }>;
+    };
+
+    for (const item of listJson.items || []) {
+      const id = item.contentDetails?.videoId;
+      if (id && !videoIds.includes(id)) videoIds.push(id);
+    }
+
+    pageToken = listJson.nextPageToken || "";
+    pageCount += 1;
+    if (!pageToken) break;
   }
-
-  const listJson = (await listRes.json()) as {
-    items?: Array<{ contentDetails?: { videoId?: string } }>;
-  };
-
-  const videoIds = (listJson.items || [])
-    .map((item) => item.contentDetails?.videoId)
-    .filter((id): id is string => Boolean(id));
 
   if (videoIds.length === 0) return [];
 
-  const detailsUrl = `${YT_API_BASE}/videos?part=snippet,contentDetails,status,statistics&id=${encodeURIComponent(
-    videoIds.join(","),
-  )}`;
+  // Fetch full video details in batches of 50 (YouTube videos.list limit)
+  const allVideos: RealYouTubeVideo[] = [];
+  for (let i = 0; i < videoIds.length; i += 50) {
+    const chunk = videoIds.slice(i, i + 50);
+    const detailsUrl = `${YT_API_BASE}/videos?part=snippet,contentDetails,status,statistics&id=${encodeURIComponent(
+      chunk.join(","),
+    )}`;
 
-  const detailsRes = await fetch(detailsUrl, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-    cache: "no-store",
-  });
+    const detailsRes = await fetch(detailsUrl, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+    });
 
-  if (!detailsRes.ok) {
-    const errText = await detailsRes.text().catch(() => "");
-    throw new Error(`YouTube video details failed (HTTP ${detailsRes.status}): ${errText.slice(0, 200)}`);
+    if (!detailsRes.ok) {
+      const errText = await detailsRes.text().catch(() => "");
+      throw new Error(
+        `YouTube video details failed (HTTP ${detailsRes.status}): ${errText.slice(0, 200)}`,
+      );
+    }
+
+    const detailsJson = (await detailsRes.json()) as {
+      items?: Array<{
+        id: string;
+        snippet?: {
+          title?: string;
+          description?: string;
+          categoryId?: string;
+          publishedAt?: string;
+          tags?: string[];
+          thumbnails?: {
+            medium?: { url?: string };
+            high?: { url?: string };
+            default?: { url?: string };
+          };
+        };
+        contentDetails?: { duration?: string };
+        status?: {
+          privacyStatus?: string;
+          publishAt?: string;
+          selfDeclaredMadeForKids?: boolean;
+        };
+        statistics?: { viewCount?: string; likeCount?: string; commentCount?: string };
+      }>;
+    };
+
+    for (const v of detailsJson.items || []) {
+      allVideos.push({
+        id: v.id,
+        title: v.snippet?.title || "Untitled Video",
+        description: v.snippet?.description || "",
+        categoryId: v.snippet?.categoryId || "28",
+        thumbnailUrl:
+          v.snippet?.thumbnails?.medium?.url ||
+          v.snippet?.thumbnails?.high?.url ||
+          v.snippet?.thumbnails?.default?.url ||
+          "",
+        publishedAt: v.snippet?.publishedAt || "",
+        publishAt: v.status?.publishAt || "",
+        durationSec: parseIso8601Duration(v.contentDetails?.duration),
+        privacyStatus: v.status?.privacyStatus || "private",
+        madeForKids: Boolean(v.status?.selfDeclaredMadeForKids),
+        viewCount: Number(v.statistics?.viewCount || 0),
+        likeCount: Number(v.statistics?.likeCount || 0),
+        commentCount: Number(v.statistics?.commentCount || 0),
+        tags: v.snippet?.tags || [],
+        url: `https://www.youtube.com/watch?v=${v.id}`,
+      });
+    }
   }
 
-  const detailsJson = (await detailsRes.json()) as {
-    items?: Array<{
-      id: string;
-      snippet?: {
-        title?: string;
-        description?: string;
-        categoryId?: string;
-        publishedAt?: string;
-        tags?: string[];
-        thumbnails?: {
-          medium?: { url?: string };
-          high?: { url?: string };
-          default?: { url?: string };
-        };
-      };
-      contentDetails?: { duration?: string };
-      status?: {
-        privacyStatus?: string;
-        publishAt?: string;
-        selfDeclaredMadeForKids?: boolean;
-      };
-      statistics?: { viewCount?: string; likeCount?: string; commentCount?: string };
-    }>;
-  };
-
-  return (detailsJson.items || []).map((v) => ({
-    id: v.id,
-    title: v.snippet?.title || "Untitled Video",
-    description: v.snippet?.description || "",
-    categoryId: v.snippet?.categoryId || "28",
-    thumbnailUrl:
-      v.snippet?.thumbnails?.medium?.url ||
-      v.snippet?.thumbnails?.high?.url ||
-      v.snippet?.thumbnails?.default?.url ||
-      "",
-    publishedAt: v.snippet?.publishedAt || "",
-    publishAt: v.status?.publishAt || "",
-    durationSec: parseIso8601Duration(v.contentDetails?.duration),
-    privacyStatus: v.status?.privacyStatus || "private",
-    madeForKids: Boolean(v.status?.selfDeclaredMadeForKids),
-    viewCount: Number(v.statistics?.viewCount || 0),
-    likeCount: Number(v.statistics?.likeCount || 0),
-    commentCount: Number(v.statistics?.commentCount || 0),
-    tags: v.snippet?.tags || [],
-    url: `https://www.youtube.com/watch?v=${v.id}`,
-  }));
+  return allVideos;
 }
 
 export interface RealYouTubePlaylist {
@@ -351,46 +394,71 @@ export interface RealYouTubePlaylist {
 
 export async function fetchMyYouTubePlaylists(
   accessToken: string,
+  maxTotal = 200,
 ): Promise<RealYouTubePlaylist[]> {
-  const url = `${YT_API_BASE}/playlists?part=snippet,status,contentDetails&mine=true&maxResults=25`;
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-    cache: "no-store",
-  });
+  const all: RealYouTubePlaylist[] = [];
+  let pageToken = "";
+  let pageCount = 0;
 
-  if (!res.ok) {
-    if (res.status === 404) return [];
-    const errText = await res.text().catch(() => "");
-    throw new Error(`YouTube playlists fetch failed (HTTP ${res.status}): ${errText.slice(0, 200)}`);
+  while (all.length < maxTotal && pageCount < 5) {
+    const qs = new URLSearchParams({
+      part: "snippet,status,contentDetails",
+      mine: "true",
+      maxResults: "50",
+    });
+    if (pageToken) qs.set("pageToken", pageToken);
+
+    const res = await fetch(`${YT_API_BASE}/playlists?${qs.toString()}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+    });
+
+    if (!res.ok) {
+      if (res.status === 404) break;
+      const errText = await res.text().catch(() => "");
+      throw new Error(
+        `YouTube playlists fetch failed (HTTP ${res.status}): ${errText.slice(0, 200)}`,
+      );
+    }
+
+    const data = (await res.json()) as {
+      nextPageToken?: string;
+      items?: Array<{
+        id: string;
+        snippet?: {
+          title?: string;
+          description?: string;
+          publishedAt?: string;
+          thumbnails?: {
+            medium?: { url?: string };
+            default?: { url?: string };
+          };
+        };
+        status?: { privacyStatus?: string };
+        contentDetails?: { itemCount?: number };
+      }>;
+    };
+
+    for (const p of data.items || []) {
+      all.push({
+        id: p.id,
+        title: p.snippet?.title || "Untitled Playlist",
+        description: p.snippet?.description || "",
+        thumbnailUrl:
+          p.snippet?.thumbnails?.medium?.url || p.snippet?.thumbnails?.default?.url || "",
+        privacyStatus: p.status?.privacyStatus || "private",
+        itemCount: p.contentDetails?.itemCount ?? 0,
+        publishedAt: p.snippet?.publishedAt || "",
+        url: `https://www.youtube.com/playlist?list=${p.id}`,
+      });
+    }
+
+    pageToken = data.nextPageToken || "";
+    pageCount += 1;
+    if (!pageToken) break;
   }
 
-  const data = (await res.json()) as {
-    items?: Array<{
-      id: string;
-      snippet?: {
-        title?: string;
-        description?: string;
-        publishedAt?: string;
-        thumbnails?: {
-          medium?: { url?: string };
-          default?: { url?: string };
-        };
-      };
-      status?: { privacyStatus?: string };
-      contentDetails?: { itemCount?: number };
-    }>;
-  };
-
-  return (data.items || []).map((p) => ({
-    id: p.id,
-    title: p.snippet?.title || "Untitled Playlist",
-    description: p.snippet?.description || "",
-    thumbnailUrl: p.snippet?.thumbnails?.medium?.url || p.snippet?.thumbnails?.default?.url || "",
-    privacyStatus: p.status?.privacyStatus || "private",
-    itemCount: p.contentDetails?.itemCount ?? 0,
-    publishedAt: p.snippet?.publishedAt || "",
-    url: `https://www.youtube.com/playlist?list=${p.id}`,
-  }));
+  return all;
 }
 
 export interface YouTubePerVideoAnalytics {
@@ -421,6 +489,24 @@ export interface YouTubeTrafficSource {
   sharePct: number;
 }
 
+export interface YouTubeCountryMetric {
+  country: string;
+  views: number;
+  watchTimeMin: number;
+  averageViewDurationSec: number;
+  averageViewPercentage: number;
+  subscribersGained: number;
+  sharePct: number;
+}
+
+export interface YouTubeDeviceMetric {
+  deviceType: string;
+  label: string;
+  views: number;
+  watchTimeMin: number;
+  sharePct: number;
+}
+
 export interface YouTubeAnalyticsBundle {
   available: boolean;
   scopeMissing: boolean;
@@ -440,6 +526,8 @@ export interface YouTubeAnalyticsBundle {
   };
   dailyTrend: YouTubeDailyTrendPoint[];
   trafficSources: YouTubeTrafficSource[];
+  countries: YouTubeCountryMetric[];
+  deviceTypes: YouTubeDeviceMetric[];
   perVideo: Record<string, YouTubePerVideoAnalytics>;
   note?: string | null;
 }
@@ -466,6 +554,8 @@ export function createEmptyYouTubeAnalytics(
     },
     dailyTrend: [],
     trafficSources: [],
+    countries: [],
+    deviceTypes: [],
     perVideo: {},
     note: options.note ?? null,
   };
@@ -613,9 +703,9 @@ export async function fetchYouTubeAnalytics(
       0,
     );
 
-    // 2. Traffic sources + 3. Per-video metrics in parallel
-    const cleanVideoIds = videoIds.filter(Boolean).slice(0, 25);
-    const [trafficRes, perVideoRes, channelImpRes, perVideoImpRes] = await Promise.all([
+    // 2. Traffic sources + Country breakdown (separate from `day`!) + Device types + Channel Impressions in parallel
+    const allCleanVideoIds = videoIds.filter(Boolean);
+    const [trafficRes, countryRes, deviceRes, channelImpRes] = await Promise.all([
       queryAnalyticsReport(accessToken, {
         startDate,
         endDate,
@@ -624,34 +714,102 @@ export async function fetchYouTubeAnalytics(
         sort: "-views",
         maxResults: "10",
       }),
-      cleanVideoIds.length > 0
-        ? queryAnalyticsReport(accessToken, {
-            startDate: "2020-01-01",
-            endDate,
-            dimensions: "video",
-            filters: `video==${cleanVideoIds.join(",")}`,
-            metrics:
-              "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,shares,subscribersGained",
-            maxResults: "25",
-          })
-        : Promise.resolve({ ok: true, status: 200, rows: [] }),
-      // Optional Thumbnail Impressions & CTR (gracefully null if YouTube does not expose on this channel/endpoint)
+      // Country breakdown MUST NOT be combined with `day`
+      queryAnalyticsReport(accessToken, {
+        startDate,
+        endDate,
+        dimensions: "country",
+        metrics:
+          "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained",
+        sort: "-views",
+        maxResults: "25",
+      }).catch(() => ({ ok: false, status: 400, rows: [] })),
+      queryAnalyticsReport(accessToken, {
+        startDate,
+        endDate,
+        dimensions: "deviceType",
+        metrics: "views,estimatedMinutesWatched",
+        sort: "-views",
+        maxResults: "10",
+      }).catch(() => ({ ok: false, status: 400, rows: [] })),
       queryAnalyticsReport(accessToken, {
         startDate,
         endDate,
         metrics: "videoThumbnailImpressions,videoThumbnailImpressionsClickRate",
       }).catch(() => ({ ok: false, status: 400, rows: [] })),
-      cleanVideoIds.length > 0
-        ? queryAnalyticsReport(accessToken, {
-            startDate: "2020-01-01",
-            endDate,
-            dimensions: "video",
-            filters: `video==${cleanVideoIds.join(",")}`,
-            metrics: "videoThumbnailImpressions,videoThumbnailImpressionsClickRate",
-            maxResults: "25",
-          }).catch(() => ({ ok: false, status: 400, rows: [] }))
-        : Promise.resolve({ ok: false, status: 200, rows: [] }),
     ]);
+
+    // 3. Per-video metrics in batches of 50 so ALL videos receive analytics
+    const perVideo: Record<string, YouTubePerVideoAnalytics> = {};
+    for (let i = 0; i < allCleanVideoIds.length; i += 50) {
+      const chunk = allCleanVideoIds.slice(i, i + 50);
+      const [perVideoRes, perVideoImpRes] = await Promise.all([
+        queryAnalyticsReport(accessToken, {
+          startDate: "2020-01-01",
+          endDate,
+          dimensions: "video",
+          filters: `video==${chunk.join(",")}`,
+          metrics:
+            "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,shares,subscribersGained",
+          maxResults: "50",
+        }),
+        queryAnalyticsReport(accessToken, {
+          startDate: "2020-01-01",
+          endDate,
+          dimensions: "video",
+          filters: `video==${chunk.join(",")}`,
+          metrics: "videoThumbnailImpressions,videoThumbnailImpressionsClickRate",
+          maxResults: "50",
+        }).catch(() => ({ ok: false, status: 400, rows: [] })),
+      ]);
+
+      if (perVideoRes.ok) {
+        for (const r of perVideoRes.rows) {
+          const vid = String(r[0] || "");
+          if (!vid) continue;
+          perVideo[vid] = {
+            views: Number(r[1] || 0),
+            estimatedMinutesWatched: Math.round(Number(r[2] || 0) * 10) / 10,
+            averageViewDurationSec: Math.round(Number(r[3] || 0)),
+            averageViewPercentage: Number(Number(r[4] || 0).toFixed(1)),
+            likes: Number(r[5] || 0),
+            comments: Number(r[6] || 0),
+            shares: Number(r[7] || 0),
+            subscribersGained: Number(r[8] || 0),
+            impressions: null,
+            ctr: null,
+          };
+        }
+      }
+
+      if (perVideoImpRes.ok) {
+        for (const r of perVideoImpRes.rows) {
+          const vid = String(r[0] || "");
+          if (!vid) continue;
+          const imp = Number(r[1] || 0);
+          const rawCtr = Number(r[2] || 0);
+          const ctrPct =
+            rawCtr > 0 && rawCtr <= 1 ? Number((rawCtr * 100).toFixed(2)) : Number(rawCtr.toFixed(2));
+          if (!perVideo[vid]) {
+            perVideo[vid] = {
+              views: null,
+              estimatedMinutesWatched: null,
+              averageViewDurationSec: null,
+              averageViewPercentage: null,
+              likes: null,
+              comments: null,
+              shares: null,
+              subscribersGained: null,
+              impressions: imp,
+              ctr: ctrPct,
+            };
+          } else {
+            perVideo[vid].impressions = imp;
+            perVideo[vid].ctr = ctrPct;
+          }
+        }
+      }
+    }
 
     const rawTraffic = trafficRes.ok
       ? trafficRes.rows.map((r) => ({
@@ -675,53 +833,43 @@ export async function fetchYouTubeAnalytics(
         trafficTotalViews > 0 ? Number(((t.views / trafficTotalViews) * 100).toFixed(1)) : 0,
     }));
 
-    const perVideo: Record<string, YouTubePerVideoAnalytics> = {};
-    if (perVideoRes.ok) {
-      for (const r of perVideoRes.rows) {
-        const vid = String(r[0] || "");
-        if (!vid) continue;
-        perVideo[vid] = {
+    const rawCountries = countryRes.ok
+      ? countryRes.rows.map((r) => ({
+          country: String(r[0] || "ZZ"),
           views: Number(r[1] || 0),
-          estimatedMinutesWatched: Math.round(Number(r[2] || 0) * 10) / 10,
+          watchTimeMin: Math.round(Number(r[2] || 0) * 10) / 10,
           averageViewDurationSec: Math.round(Number(r[3] || 0)),
           averageViewPercentage: Number(Number(r[4] || 0).toFixed(1)),
-          likes: Number(r[5] || 0),
-          comments: Number(r[6] || 0),
-          shares: Number(r[7] || 0),
-          subscribersGained: Number(r[8] || 0),
-          impressions: null,
-          ctr: null,
-        };
-      }
-    }
+          subscribersGained: Number(r[5] || 0),
+        }))
+      : [];
+    const countryTotalViews = rawCountries.reduce((acc, c) => acc + c.views, 0);
+    const countries: YouTubeCountryMetric[] = rawCountries.map((c) => ({
+      ...c,
+      sharePct: countryTotalViews > 0 ? Number(((c.views / countryTotalViews) * 100).toFixed(1)) : 0,
+    }));
 
-    if (perVideoImpRes.ok) {
-      for (const r of perVideoImpRes.rows) {
-        const vid = String(r[0] || "");
-        if (!vid) continue;
-        const imp = Number(r[1] || 0);
-        const rawCtr = Number(r[2] || 0);
-        // YouTube returns CTR as either 0..1 ratio or 0..100 percentage depending on endpoint version
-        const ctrPct = rawCtr > 0 && rawCtr <= 1 ? Number((rawCtr * 100).toFixed(2)) : Number(rawCtr.toFixed(2));
-        if (!perVideo[vid]) {
-          perVideo[vid] = {
-            views: null,
-            estimatedMinutesWatched: null,
-            averageViewDurationSec: null,
-            averageViewPercentage: null,
-            likes: null,
-            comments: null,
-            shares: null,
-            subscribersGained: null,
-            impressions: imp,
-            ctr: ctrPct,
-          };
-        } else {
-          perVideo[vid].impressions = imp;
-          perVideo[vid].ctr = ctrPct;
-        }
-      }
-    }
+    const DEVICE_LABELS: Record<string, string> = {
+      MOBILE: "Mobile Phone",
+      DESKTOP: "Desktop / Computer",
+      TV: "TV",
+      TABLET: "Tablet",
+      GAME_CONSOLE: "Game Console",
+      UNKNOWN_PLATFORM: "Other",
+    };
+    const rawDevices = deviceRes.ok
+      ? deviceRes.rows.map((r) => ({
+          deviceType: String(r[0] || "UNKNOWN_PLATFORM"),
+          views: Number(r[1] || 0),
+          watchTimeMin: Math.round(Number(r[2] || 0) * 10) / 10,
+        }))
+      : [];
+    const deviceTotalViews = rawDevices.reduce((acc, d) => acc + d.views, 0);
+    const deviceTypes: YouTubeDeviceMetric[] = rawDevices.map((d) => ({
+      ...d,
+      label: DEVICE_LABELS[d.deviceType] || d.deviceType.replace(/_/g, " "),
+      sharePct: deviceTotalViews > 0 ? Number(((d.views / deviceTotalViews) * 100).toFixed(1)) : 0,
+    }));
 
     let channelImpressions: number | null = null;
     let channelCtr: number | null = null;
@@ -753,6 +901,8 @@ export async function fetchYouTubeAnalytics(
       },
       dailyTrend,
       trafficSources,
+      countries,
+      deviceTypes,
       perVideo,
       note:
         channelImpressions === null
@@ -778,6 +928,18 @@ export function mergeYouTubeAnalytics(bundles: YouTubeAnalyticsBundle[]): YouTub
 
   const dailyMap = new Map<string, YouTubeDailyTrendPoint>();
   const trafficMap = new Map<string, { label: string; views: number; watchTimeMin: number }>();
+  const countryMap = new Map<
+    string,
+    {
+      views: number;
+      watchTimeMin: number;
+      avdWeighted: number;
+      avpWeighted: number;
+      weightSum: number;
+      subscribersGained: number;
+    }
+  >();
+  const deviceMap = new Map<string, { label: string; views: number; watchTimeMin: number }>();
   const perVideo: Record<string, YouTubePerVideoAnalytics> = {};
 
   let views = 0;
@@ -845,6 +1007,42 @@ export function mergeYouTubeAnalytics(bundles: YouTubeAnalyticsBundle[]): YouTub
       }
     }
 
+    for (const c of b.countries || []) {
+      const prev = countryMap.get(c.country);
+      const w = Math.max(c.views, 1);
+      if (prev) {
+        prev.views += c.views;
+        prev.watchTimeMin = Math.round((prev.watchTimeMin + c.watchTimeMin) * 10) / 10;
+        prev.avdWeighted += c.averageViewDurationSec * w;
+        prev.avpWeighted += c.averageViewPercentage * w;
+        prev.weightSum += w;
+        prev.subscribersGained += c.subscribersGained;
+      } else {
+        countryMap.set(c.country, {
+          views: c.views,
+          watchTimeMin: c.watchTimeMin,
+          avdWeighted: c.averageViewDurationSec * w,
+          avpWeighted: c.averageViewPercentage * w,
+          weightSum: w,
+          subscribersGained: c.subscribersGained,
+        });
+      }
+    }
+
+    for (const d of b.deviceTypes || []) {
+      const prev = deviceMap.get(d.deviceType);
+      if (prev) {
+        prev.views += d.views;
+        prev.watchTimeMin = Math.round((prev.watchTimeMin + d.watchTimeMin) * 10) / 10;
+      } else {
+        deviceMap.set(d.deviceType, {
+          label: d.label,
+          views: d.views,
+          watchTimeMin: d.watchTimeMin,
+        });
+      }
+    }
+
     Object.assign(perVideo, b.perVideo);
   }
 
@@ -856,6 +1054,32 @@ export function mergeYouTubeAnalytics(bundles: YouTubeAnalyticsBundle[]): YouTub
   const trafficSources: YouTubeTrafficSource[] = trafficRaw.map((t) => ({
     ...t,
     sharePct: tViews > 0 ? Number(((t.views / tViews) * 100).toFixed(1)) : 0,
+  }));
+
+  const countryRaw = Array.from(countryMap.entries())
+    .map(([country, v]) => ({
+      country,
+      views: v.views,
+      watchTimeMin: v.watchTimeMin,
+      averageViewDurationSec: v.weightSum > 0 ? Math.round(v.avdWeighted / v.weightSum) : 0,
+      averageViewPercentage:
+        v.weightSum > 0 ? Number((v.avpWeighted / v.weightSum).toFixed(1)) : 0,
+      subscribersGained: v.subscribersGained,
+    }))
+    .sort((a, b) => b.views - a.views);
+  const cViews = countryRaw.reduce((s, r) => s + r.views, 0);
+  const countries: YouTubeCountryMetric[] = countryRaw.map((c) => ({
+    ...c,
+    sharePct: cViews > 0 ? Number(((c.views / cViews) * 100).toFixed(1)) : 0,
+  }));
+
+  const deviceRaw = Array.from(deviceMap.entries())
+    .map(([deviceType, v]) => ({ deviceType, ...v }))
+    .sort((a, b) => b.views - a.views);
+  const dViews = deviceRaw.reduce((s, r) => s + r.views, 0);
+  const deviceTypes: YouTubeDeviceMetric[] = deviceRaw.map((d) => ({
+    ...d,
+    sharePct: dViews > 0 ? Number(((d.views / dViews) * 100).toFixed(1)) : 0,
   }));
 
   return {
@@ -877,9 +1101,315 @@ export function mergeYouTubeAnalytics(bundles: YouTubeAnalyticsBundle[]): YouTub
     },
     dailyTrend,
     trafficSources,
+    countries,
+    deviceTypes,
     perVideo,
     note: !hasImpressions
       ? "Impressions & CTR are processing or available via YouTube Studio."
       : null,
+  };
+}
+
+export interface YouTubeSubscriberItem {
+  id: string;
+  channelId: string;
+  title: string;
+  avatarUrl: string;
+  channelUrl: string;
+  subscribedAt: string;
+}
+
+/**
+ * Fetches public channel subscribers via YouTube Data API v3 `subscriptions.list`
+ * (`mySubscribers=true`, paginated up to 1,000).
+ */
+export async function fetchMyYouTubeSubscribers(
+  accessToken: string,
+  maxTotal = 1000,
+): Promise<{
+  subscribers: YouTubeSubscriberItem[];
+  totalResults: number;
+  error: string | null;
+}> {
+  const subscribers: YouTubeSubscriberItem[] = [];
+  let pageToken = "";
+  let pages = 0;
+  let totalResults = 0;
+
+  while (subscribers.length < maxTotal && pages < 20) {
+    const qs = new URLSearchParams({
+      part: "subscriberSnippet,snippet",
+      mySubscribers: "true",
+      maxResults: "50",
+    });
+    if (pageToken) qs.set("pageToken", pageToken);
+
+    const res = await fetch(`${YT_API_BASE}/subscriptions?${qs.toString()}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+    });
+
+    const json = (await res.json().catch(() => ({}))) as {
+      nextPageToken?: string;
+      pageInfo?: { totalResults?: number };
+      items?: Array<{
+        id?: string;
+        snippet?: { publishedAt?: string };
+        subscriberSnippet?: {
+          channelId?: string;
+          title?: string;
+          thumbnails?: { default?: { url?: string }; medium?: { url?: string } };
+        };
+      }>;
+      error?: { message?: string };
+    };
+
+    if (!res.ok) {
+      return {
+        subscribers,
+        totalResults,
+        error:
+          json.error?.message ||
+          `Failed to load YouTube subscribers (HTTP ${res.status}).`,
+      };
+    }
+
+    if (typeof json.pageInfo?.totalResults === "number") {
+      totalResults = json.pageInfo.totalResults;
+    }
+
+    for (const item of json.items || []) {
+      const chId = item.subscriberSnippet?.channelId || "";
+      subscribers.push({
+        id: item.id || chId || `${pages}-${subscribers.length}`,
+        channelId: chId,
+        title: item.subscriberSnippet?.title || "YouTube Subscriber",
+        avatarUrl:
+          item.subscriberSnippet?.thumbnails?.medium?.url ||
+          item.subscriberSnippet?.thumbnails?.default?.url ||
+          "",
+        channelUrl: chId ? `https://www.youtube.com/channel/${chId}` : "https://www.youtube.com",
+        subscribedAt: item.snippet?.publishedAt || "",
+      });
+    }
+
+    pageToken = json.nextPageToken || "";
+    pages += 1;
+    if (!pageToken) break;
+  }
+
+  return {
+    subscribers,
+    totalResults: Math.max(totalResults, subscribers.length),
+    error: null,
+  };
+}
+
+export interface YouTubeCommentReply {
+  id: string;
+  authorName: string;
+  authorAvatar: string;
+  authorChannelUrl: string;
+  text: string;
+  likeCount: number;
+  publishedAt: string;
+}
+
+export interface YouTubeCommentThread {
+  id: string;
+  topCommentId: string;
+  authorName: string;
+  authorAvatar: string;
+  authorChannelUrl: string;
+  text: string;
+  likeCount: number;
+  replyCount: number;
+  publishedAt: string;
+  replies: YouTubeCommentReply[];
+}
+
+export async function fetchYouTubeVideoComments(
+  accessToken: string,
+  videoId: string,
+  pageToken?: string,
+): Promise<{
+  comments: YouTubeCommentThread[];
+  nextPageToken: string | null;
+  commentsDisabled: boolean;
+  scopeMissing: boolean;
+  error: string | null;
+}> {
+  const qs = new URLSearchParams({
+    part: "snippet,replies",
+    videoId,
+    maxResults: "100",
+    textFormat: "plainText",
+    order: "relevance",
+  });
+  if (pageToken) qs.set("pageToken", pageToken);
+
+  const res = await fetch(`${YT_API_BASE}/commentThreads?${qs.toString()}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    cache: "no-store",
+  });
+
+  const json = (await res.json().catch(() => ({}))) as {
+    nextPageToken?: string;
+    items?: Array<{
+      id: string;
+      snippet?: {
+        totalReplyCount?: number;
+        topLevelComment?: {
+          id: string;
+          snippet?: {
+            authorDisplayName?: string;
+            authorProfileImageUrl?: string;
+            authorChannelUrl?: string;
+            textDisplay?: string;
+            textOriginal?: string;
+            likeCount?: number;
+            publishedAt?: string;
+          };
+        };
+      };
+      replies?: {
+        comments?: Array<{
+          id: string;
+          snippet?: {
+            authorDisplayName?: string;
+            authorProfileImageUrl?: string;
+            authorChannelUrl?: string;
+            textDisplay?: string;
+            textOriginal?: string;
+            likeCount?: number;
+            publishedAt?: string;
+          };
+        }>;
+      };
+    }>;
+    error?: {
+      message?: string;
+      errors?: Array<{ reason?: string; message?: string }>;
+    };
+  };
+
+  if (!res.ok) {
+    const reason = json.error?.errors?.[0]?.reason || "";
+    const msg = json.error?.message || `YouTube comments fetch failed (HTTP ${res.status}).`;
+    const commentsDisabled = reason === "commentsDisabled" || /disabled comments/i.test(msg);
+    const scopeMissing =
+      res.status === 401 ||
+      (res.status === 403 &&
+        !commentsDisabled &&
+        /insufficient|scope|forbidden|youtube\.force-ssl/i.test(msg));
+    return {
+      comments: [],
+      nextPageToken: null,
+      commentsDisabled,
+      scopeMissing,
+      error: commentsDisabled
+        ? "Comments are turned off for this video on YouTube."
+        : scopeMissing
+          ? "Reconnect YouTube to grant youtube.force-ssl scope for reading all comments."
+          : msg,
+    };
+  }
+
+  const comments: YouTubeCommentThread[] = (json.items || []).map((item) => {
+    const top = item.snippet?.topLevelComment;
+    const sn = top?.snippet;
+    const replies: YouTubeCommentReply[] = (item.replies?.comments || []).map((r) => ({
+      id: r.id,
+      authorName: r.snippet?.authorDisplayName || "YouTube User",
+      authorAvatar: r.snippet?.authorProfileImageUrl || "",
+      authorChannelUrl: r.snippet?.authorChannelUrl || "",
+      text: r.snippet?.textDisplay || r.snippet?.textOriginal || "",
+      likeCount: Number(r.snippet?.likeCount || 0),
+      publishedAt: r.snippet?.publishedAt || "",
+    }));
+    return {
+      id: item.id,
+      topCommentId: top?.id || item.id,
+      authorName: sn?.authorDisplayName || "YouTube User",
+      authorAvatar: sn?.authorProfileImageUrl || "",
+      authorChannelUrl: sn?.authorChannelUrl || "",
+      text: sn?.textDisplay || sn?.textOriginal || "",
+      likeCount: Number(sn?.likeCount || 0),
+      replyCount: Number(item.snippet?.totalReplyCount ?? replies.length),
+      publishedAt: sn?.publishedAt || "",
+      replies,
+    };
+  });
+
+  return {
+    comments,
+    nextPageToken: json.nextPageToken || null,
+    commentsDisabled: false,
+    scopeMissing: false,
+    error: null,
+  };
+}
+
+export async function fetchYouTubeCommentReplies(
+  accessToken: string,
+  parentId: string,
+  pageToken?: string,
+): Promise<{
+  replies: YouTubeCommentReply[];
+  nextPageToken: string | null;
+  error: string | null;
+}> {
+  const qs = new URLSearchParams({
+    part: "snippet",
+    parentId,
+    maxResults: "100",
+    textFormat: "plainText",
+  });
+  if (pageToken) qs.set("pageToken", pageToken);
+
+  const res = await fetch(`${YT_API_BASE}/comments?${qs.toString()}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    cache: "no-store",
+  });
+
+  const json = (await res.json().catch(() => ({}))) as {
+    nextPageToken?: string;
+    items?: Array<{
+      id: string;
+      snippet?: {
+        authorDisplayName?: string;
+        authorProfileImageUrl?: string;
+        authorChannelUrl?: string;
+        textDisplay?: string;
+        textOriginal?: string;
+        likeCount?: number;
+        publishedAt?: string;
+      };
+    }>;
+    error?: { message?: string };
+  };
+
+  if (!res.ok) {
+    return {
+      replies: [],
+      nextPageToken: null,
+      error: json.error?.message || `Failed to load comment replies (HTTP ${res.status}).`,
+    };
+  }
+
+  const replies: YouTubeCommentReply[] = (json.items || []).map((r) => ({
+    id: r.id,
+    authorName: r.snippet?.authorDisplayName || "YouTube User",
+    authorAvatar: r.snippet?.authorProfileImageUrl || "",
+    authorChannelUrl: r.snippet?.authorChannelUrl || "",
+    text: r.snippet?.textDisplay || r.snippet?.textOriginal || "",
+    likeCount: Number(r.snippet?.likeCount || 0),
+    publishedAt: r.snippet?.publishedAt || "",
+  }));
+
+  return {
+    replies,
+    nextPageToken: json.nextPageToken || null,
+    error: null,
   };
 }
