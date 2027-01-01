@@ -15,7 +15,7 @@ import {
   fetchMyYouTubeVideos,
   type RealYouTubeVideo,
 } from "@/lib/youtube";
-import { PlatformAccount, UploadJob, VideoAsset } from "@/models";
+import { PlatformAccount, UploadJob, User, VideoAsset } from "@/models";
 
 export interface OverviewScheduledEntry {
   id: string;
@@ -60,9 +60,16 @@ export async function GET(request: NextRequest) {
   const requestedChannelId = request.nextUrl.searchParams.get("channelId")?.trim() || "all";
   const fbCfg = getFacebookConfig(getAppUrl(request));
 
+  // Resolve live role for strict per-user Media Library isolation
+  const dbUser = await User.findById(session.sub).select("role").lean();
+  const isAdmin = dbUser?.role === "admin";
+  const assetOwnerFilter = isAdmin
+    ? { $or: [{ userId: session.sub }, { userId: null }, { userId: { $exists: false } }] }
+    : { userId: session.sub };
+
   // 1. Real Media Library metrics + scheduled items + post-upload checklists from MongoDB
   const [assets, allAccounts, pendingJobs] = await Promise.all([
-    VideoAsset.find({}).sort({ updatedAt: -1 }).lean(),
+    VideoAsset.find(assetOwnerFilter).sort({ updatedAt: -1 }).lean(),
     PlatformAccount.find({ connected: true })
       .select("+accessToken +refreshToken")
       .sort({ isDefault: -1, updatedAt: -1 }),

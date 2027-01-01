@@ -647,27 +647,41 @@ export function AdminSearchConsoleClient({ initialConfig }: { initialConfig: Gsc
               </p>
             ) : (
               <div className="space-y-2">
-                {sitemaps.map((sm) => (
-                  <div
-                    key={sm.path}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate font-mono font-medium text-zinc-900 dark:text-zinc-100">
-                        {sm.path}
-                      </p>
-                      <p className="text-[10px] text-zinc-500">
-                        {sm.lastSubmitted
-                          ? `Submitted ${formatShortDate(sm.lastSubmitted)}`
-                          : "Submitted"}
-                        {sm.errors && Number(sm.errors) > 0 ? ` · ${sm.errors} errors` : ""}
-                      </p>
+                {sitemaps.map((sm) => {
+                  const warnCount = Number(sm.warnings || 0);
+                  const errCount = Number(sm.errors || 0);
+                  return (
+                    <div
+                      key={sm.path}
+                      className="flex flex-col gap-2 rounded-lg border border-zinc-200 px-3 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="truncate font-mono font-medium text-zinc-900 dark:text-zinc-100">
+                          {sm.path}
+                        </p>
+                        <p className="text-[10px] text-zinc-500">
+                          {sm.lastSubmitted
+                            ? `Submitted ${formatShortDate(sm.lastSubmitted)}`
+                            : "Submitted"}
+                          {sm.lastDownloaded
+                            ? ` · Last downloaded ${formatShortDate(sm.lastDownloaded)}`
+                            : " · Not downloaded yet"}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {warnCount > 0 ? (
+                          <Badge variant="warning">{warnCount} warnings</Badge>
+                        ) : null}
+                        {errCount > 0 ? (
+                          <Badge variant="danger">{errCount} errors</Badge>
+                        ) : null}
+                        <Badge variant={sm.isPending ? "warning" : "success"}>
+                          {sm.isPending ? "Pending" : "Indexed"}
+                        </Badge>
+                      </div>
                     </div>
-                    <Badge variant={sm.isPending ? "warning" : "success"}>
-                      {sm.isPending ? "Pending" : "Indexed"}
-                    </Badge>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </CardContent>

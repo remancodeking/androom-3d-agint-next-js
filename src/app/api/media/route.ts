@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { isCloudinaryConfigured } from "@/lib/cloudinary";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
-import { VideoAsset, type IVideoAsset } from "@/models";
+import { User, VideoAsset, type IVideoAsset } from "@/models";
 
 function serializeAsset(doc: IVideoAsset) {
   const yt = doc.platformStatus?.youtube ?? { status: "not_uploaded" };
@@ -83,12 +83,13 @@ export async function GET(request: NextRequest) {
   const language = (searchParams.get("language") || "all").toLowerCase();
   const search = (searchParams.get("search") || "").trim().toLowerCase();
 
-  // Strict per-user isolation: regular users ONLY see their own media assets.
-  // Admins also retain access to legacy pre-migration records where userId is unset.
-  const ownerFilter =
-    session.role === "admin"
-      ? { $or: [{ userId: session.sub }, { userId: null }, { userId: { $exists: false } }] }
-      : { userId: session.sub };
+  // Strict per-user isolation using live DB role: regular users ONLY see their own media assets.
+  // Admins retain access to legacy pre-migration records where userId is unset.
+  const dbUser = await User.findById(session.sub).select("role").lean();
+  const isAdmin = dbUser?.role === "admin";
+  const ownerFilter = isAdmin
+    ? { $or: [{ userId: session.sub }, { userId: null }, { userId: { $exists: false } }] }
+    : { userId: session.sub };
 
   const docs = await VideoAsset.find(ownerFilter).sort({ createdAt: -1 });
   const allItems = docs.map(serializeAsset);

@@ -17,8 +17,16 @@ export async function GET(request: NextRequest) {
   if (isDatabaseConfigured()) {
     try {
       await connectDB();
-      const user = await User.findById(payload.sub).select("name email role avatarUrl").lean();
+      const user = await User.findById(payload.sub)
+        .select("name email role avatarUrl accountStatus")
+        .lean();
       if (user) {
+        if (user.accountStatus === "suspended") {
+          return NextResponse.json(
+            { authenticated: false, user: null, error: "Account suspended." },
+            { status: 403 },
+          );
+        }
         return NextResponse.json({
           authenticated: true,
           user: {
