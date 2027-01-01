@@ -309,7 +309,12 @@ export default function MediaLibraryPage() {
             variant="secondary"
             size="sm"
             onClick={() => void handleMigrateToR2()}
-            disabled={!cloudinaryReady || migratingToR2}
+            disabled={migratingToR2}
+            className={
+              legacyMigrationCount > 0
+                ? "border-amber-400 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25"
+                : undefined
+            }
             title="Auto-check and migrate any older Cloudinary videos & thumbnails into Cloudflare R2"
           >
             {migratingToR2 ? (
@@ -331,6 +336,36 @@ export default function MediaLibraryPage() {
           </Button>
         </div>
       </div>
+
+      {/* Temporary Legacy Cloudinary -> Cloudflare R2 Migration Banner */}
+      {legacyMigrationCount > 0 ? (
+        <div className="flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50/90 p-3.5 sm:flex-row sm:items-center sm:justify-between dark:border-amber-500/40 dark:bg-amber-500/10">
+          <div className="flex items-start gap-2.5">
+            <CloudUpload className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <div className="text-xs">
+              <p className="font-semibold text-amber-900 dark:text-amber-200">
+                {legacyMigrationCount} legacy Cloudinary video{legacyMigrationCount === 1 ? "" : "s"} found
+              </p>
+              <p className="text-amber-800/80 dark:text-amber-300/80">
+                Click once to automatically transfer all older Cloudinary videos &amp; thumbnails into your Cloudflare R2 bucket and update database URLs.
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            onClick={() => void handleMigrateToR2()}
+            disabled={migratingToR2}
+            className="shrink-0"
+          >
+            {migratingToR2 ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <CloudUpload className="h-4 w-4" />
+            )}
+            <span>{migratingToR2 ? "Migrating to R2..." : `Migrate All to R2 (${legacyMigrationCount})`}</span>
+          </Button>
+        </div>
+      ) : null}
 
       {/* Folder / Platform Tabs with Live Counts */}
       <Tabs<PlatformTab>
@@ -528,8 +563,26 @@ export default function MediaLibraryPage() {
                     </p>
                   </div>
 
-                  {/* Direct Action Buttons: Upload to Public + YouTube Video/Short + TikTok/Facebook */}
+                  {/* Direct Action Buttons: Move to R2 (if legacy) + Upload to Public + YouTube Video/Short + TikTok/Facebook */}
                   <div className="space-y-1.5 border-t border-zinc-100 pt-3 dark:border-zinc-800/80">
+                    {/cloudinary\.com/i.test(item.cloudinaryUrl || "") ||
+                    /cloudinary\.com/i.test(item.thumbnailUrl || "") ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={migratingToR2}
+                        onClick={() => void handleMigrateToR2()}
+                        className="w-full border-amber-400 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25"
+                      >
+                        {migratingToR2 ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                        ) : (
+                          <CloudUpload className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span>{migratingToR2 ? "Migrating to R2..." : "Move to Cloudflare R2"}</span>
+                      </Button>
+                    ) : null}
+
                     <Button
                       size="sm"
                       variant="primary"
