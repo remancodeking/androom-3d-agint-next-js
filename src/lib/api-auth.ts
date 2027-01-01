@@ -136,7 +136,11 @@ export async function authenticateApiKey(
     };
   }
 
-  if (!apiKey.scopes.includes(requiredScope)) {
+  const hasRequiredScope =
+    apiKey.scopes.includes(requiredScope) ||
+    (requiredScope === "r2:upload" && apiKey.scopes.includes("cloudinary:upload"));
+
+  if (!hasRequiredScope) {
     return {
       ok: false,
       response: NextResponse.json(

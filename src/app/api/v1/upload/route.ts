@@ -28,8 +28,8 @@ async function notifyFailure(title: string, channelName: string, reason: string,
   if (!adminEmail) return;
   await sendAlertEmail({
     to: adminEmail,
-    subject: `[Agent Studio] Upload Failed After 3 Retries — ${title}`,
-    headline: `Cloudinary upload failed after 3 attempts`,
+    subject: `[Vidbrix Studio] Upload Failed After 3 Retries — ${title}`,
+    headline: `Cloudflare R2 upload failed after 3 attempts`,
     details: [
       `Video: ${title}`,
       `Channel: ${channelName}`,
@@ -136,7 +136,7 @@ export async function POST(request: NextRequest) {
     aspectRatio = body.aspect_ratio === "16:9" ? "16:9" : "9:16";
   }
 
-  const auth = await authenticateApiKey(request, "cloudinary:upload", channelIdParam);
+  const auth = await authenticateApiKey(request, "r2:upload", channelIdParam);
   if (!auth.ok) return auth.response;
 
   const channel = auth.channel;
@@ -401,7 +401,7 @@ export async function POST(request: NextRequest) {
     videoTitle: asset.title,
     jobId,
     status: "success",
-    reason: `Uploaded to Cloudinary (${finalDuration}s, ${detectedAspect}).`,
+    reason: `Uploaded to Cloudflare R2 (${finalDuration}s, ${detectedAspect}).`,
   }).catch(() => undefined);
 
   return NextResponse.json(
@@ -412,6 +412,8 @@ export async function POST(request: NextRequest) {
       asset_id: asset._id.toString(),
       channel_id: channel._id.toString(),
       cloudinary_url: uploadedVideo.secureUrl,
+      r2_url: uploadedVideo.secureUrl,
+      r2_key: uploadedVideo.publicId,
       thumbnail_url: thumbnailUrl || null,
       duration_sec: finalDuration,
       aspect_ratio: detectedAspect,

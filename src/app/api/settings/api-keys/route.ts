@@ -1,14 +1,17 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { SITE_CONFIG } from "@/config/siteConfig";
 import { getAppUrl } from "@/lib/app-url";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { generatePlaintextApiKey, hashApiKey } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import { requireOtpIfConfigured } from "@/lib/otp";
+import { r2Storage } from "@/lib/r2Storage";
 import {
   ActivityLog,
   API_KEY_SCOPES,
   ApiKey,
   PlatformAccount,
+  User,
   type ApiKeyScope,
 } from "@/models";
 
@@ -48,14 +51,15 @@ function buildIntegrationBundle(options: {
     `GET  ${base}/api/v1/analytics?${explicitField}=${targetVal}`,
   ];
 
-  const aiPrompt = `Use Agent Studio API (see upload.api.md and .api) bound strictly to ${options.platform} destination "${options.channelName}" (language: ${options.language}, ${explicitField}: "${targetVal}", studio_channel_id: "${options.channelId}").
+  const bucketName = r2Storage.getConfigSummary().bucketName;
+  const aiPrompt = `Use ${SITE_CONFIG.name} Studio API (see upload.api.md and .api) bound strictly to ${options.platform} destination "${options.channelName}" (language: ${options.language}, ${explicitField}: "${targetVal}", studio_channel_id: "${options.channelId}").
 Base URL: ${base}
 API Key: ${options.rawKey}
 Allowed Scopes: ${options.scopes.join(", ")}
 
 Workflow:
 1. Grab the latest rendered output MP4 from the matching ${options.language.toUpperCase()} Remotion engine.
-2. Call POST ${base}/api/v1/upload with platform="${options.platform}", ${explicitField}="${targetVal}", and idempotency_key to upload once to Cloudinary.
+2. Call POST ${base}/api/v1/upload with platform="${options.platform}", ${explicitField}="${targetVal}", and idempotency_key to upload once to Cloudflare R2 (bucket: ${bucketName}).
 3. If asked to publish to ${options.platform}, call POST ${base}/api/v1/publish with platform="${options.platform}", ${explicitField}="${targetVal}", target_id="${targetVal}", asset_id="<ASSET_ID>", and schedule_mode="next_slot" (or "immediate") so channel presets, description footer, hashtags, and ai_generated_label apply automatically.
 4. Poll GET ${base}/api/v1/jobs/<job_id> until completed and report the live URL.`;
 
@@ -75,7 +79,11 @@ export async function GET(request: NextRequest) {
 
   await connectDB();
 
-  const keys = await ApiKey.find({})
+  const dbUser = await User.findById(session.sub).select("role").lean();
+  const isAdmin = dbUser?.role === "admin";
+  const keyFilter = isAdmin ? {} : { createdBy: session.sub };
+
+  const keys = await ApiKey.find(keyFilter)
     .populate("channelId", "accountName handle platform language")
     .sort({ createdAt: -1 })
     .lean();

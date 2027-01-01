@@ -101,6 +101,8 @@ export default function MediaLibraryPage() {
   const thumbInputRef = useRef<HTMLInputElement>(null);
   const [thumbTargetId, setThumbTargetId] = useState<string | null>(null);
   const [thumbUploadingId, setThumbUploadingId] = useState<string | null>(null);
+  const [legacyMigrationCount, setLegacyMigrationCount] = useState<number>(0);
+  const [migratingToR2, setMigratingToR2] = useState(false);
 
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
@@ -137,12 +139,65 @@ export default function MediaLibraryPage() {
     }
   }, [platformTab, statusFilter, langFilter, search]);
 
+  const checkLegacyMigration = useCallback(async () => {
+    try {
+      const res = await fetch("/api/media/migrate-r2", { cache: "no-store" });
+      if (res.ok) {
+        const json = (await res.json()) as { pendingCount?: number };
+        setLegacyMigrationCount(Number(json.pendingCount || 0));
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
   useEffect(() => {
     const timer = setTimeout(() => {
       void loadMedia();
     }, search ? 220 : 0);
     return () => clearTimeout(timer);
   }, [loadMedia, search]);
+
+  useEffect(() => {
+    void checkLegacyMigration();
+  }, [checkLegacyMigration]);
+
+  const handleMigrateToR2 = async () => {
+    setMigratingToR2(true);
+    try {
+      const res = await fetch("/api/media/migrate-r2", { method: "POST" });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        checked?: number;
+        migrated?: number;
+        failed?: number;
+        message?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        pushToast("error", json.error || "Failed to migrate videos to Cloudflare R2.");
+        return;
+      }
+      if ((json.checked ?? 0) === 0) {
+        pushToast("success", json.message || "All videos are already on Cloudflare R2.");
+      } else if ((json.failed ?? 0) > 0) {
+        pushToast(
+          "error",
+          json.message || `Migrated ${json.migrated ?? 0}, failed ${json.failed ?? 0}.`,
+        );
+      } else {
+        pushToast(
+          "success",
+          json.message || `Migrated ${json.migrated ?? 0} video(s) to Cloudflare R2!`,
+        );
+      }
+      await Promise.all([loadMedia(), checkLegacyMigration()]);
+    } catch {
+      pushToast("error", "Network error while migrating videos to Cloudflare R2.");
+    } finally {
+      setMigratingToR2(false);
+    }
+  };
 
   const handleThumbReplace = async (file: File) => {
     if (!thumbTargetId) return;
@@ -164,7 +219,7 @@ export default function MediaLibraryPage() {
         pushToast("error", json.error || "Failed to update thumbnail.");
         return;
       }
-      pushToast("success", "Attached thumbnail updated on Cloudinary!");
+      pushToast("success", "Attached thumbnail updated on Cloudflare R2!");
       await loadMedia();
     } catch {
       pushToast("error", "Network error while uploading thumbnail.");
@@ -188,7 +243,7 @@ export default function MediaLibraryPage() {
         pushToast("error", json.error || "Failed to delete video.");
         return;
       }
-      pushToast("success", `Deleted "${deletingItem.title}" from Cloudinary & MongoDB.`);
+      pushToast("success", `Deleted "${deletingItem.title}" from Cloudflare R2 & MongoDB.`);
       setDeletingItem(null);
       await loadMedia();
     } catch {
@@ -219,7 +274,7 @@ export default function MediaLibraryPage() {
             Media Library
           </h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Cloudinary master videos with hover/click preview, attached thumbnails, and YouTube Shorts &amp; Video sync.
+            Cloudflare R2 master videos with hover/click preview, attached thumbnails, and YouTube Shorts &amp; Video sync.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -248,8 +303,28 @@ export default function MediaLibraryPage() {
             disabled={loading}
           />
           <Badge variant={cloudinaryReady ? "success" : "warning"}>
-            {cloudinaryReady ? "Cloudinary Connected" : "Cloudinary Keys Missing"}
+            {cloudinaryReady ? "Cloudflare R2 Connected" : "Cloudflare R2 Keys Missing"}
           </Badge>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => void handleMigrateToR2()}
+            disabled={!cloudinaryReady || migratingToR2}
+            title="Auto-check and migrate any older Cloudinary videos & thumbnails into Cloudflare R2"
+          >
+            {migratingToR2 ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <CloudUpload className="h-4 w-4" />
+            )}
+            <span>
+              {migratingToR2
+                ? "Migrating to R2..."
+                : legacyMigrationCount > 0
+                  ? `Migrate to R2 (${legacyMigrationCount})`
+                  : "Check & Migrate to R2"}
+            </span>
+          </Button>
           <Button size="sm" onClick={() => setUploadOpen(true)} disabled={!cloudinaryReady}>
             <Plus className="h-4 w-4" />
             <span>Upload Video</span>
@@ -326,7 +401,7 @@ export default function MediaLibraryPage() {
           title={counts.all === 0 ? "Your Media Library is empty" : "No videos match these filters"}
           description={
             counts.all === 0
-              ? "Upload your first rendered MP4 video to Cloudinary with an optional custom thumbnail, then publish directly as a YouTube Video or Short."
+              ? "Upload your first rendered MP4 video to Cloudflare R2 with an optional custom thumbnail, then publish directly as a YouTube Video or Short."
               : "Try resetting your search, platform tab, or status filter."
           }
           action={

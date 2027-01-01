@@ -1,13 +1,18 @@
 import mongoose, { Schema, type Document, type Model, type Types } from "mongoose";
-import { API_KEY_SCOPES, type ApiKeyScope } from "@/lib/api-scopes";
+import {
+  ALL_API_KEY_SCOPES,
+  API_KEY_SCOPES,
+  type ApiKeyScope,
+  type StoredApiKeyScope,
+} from "@/lib/api-scopes";
 
-export { API_KEY_SCOPES, type ApiKeyScope };
+export { ALL_API_KEY_SCOPES, API_KEY_SCOPES, type ApiKeyScope, type StoredApiKeyScope };
 
 export interface IApiKey extends Document {
   name: string;
   keyPrefix: string;
   keyHash: string;
-  scopes: ApiKeyScope[];
+  scopes: StoredApiKeyScope[];
   channelId: Types.ObjectId;
   expiresAt: Date;
   revokedAt?: Date | null;
@@ -24,7 +29,7 @@ const ApiKeySchema = new Schema<IApiKey>(
     keyHash: { type: String, required: true, unique: true, index: true, select: false },
     scopes: {
       type: [String],
-      enum: API_KEY_SCOPES,
+      enum: ALL_API_KEY_SCOPES,
       required: true,
       default: [],
     },

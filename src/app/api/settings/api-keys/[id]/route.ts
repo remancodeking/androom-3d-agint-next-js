@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
-import { ApiKey } from "@/models";
+import { ApiKey, User } from "@/models";
 
 export async function DELETE(
   request: NextRequest,
@@ -20,8 +20,12 @@ export async function DELETE(
   const { id } = await context.params;
   await connectDB();
 
-  const updated = await ApiKey.findByIdAndUpdate(
-    id,
+  const dbUser = await User.findById(session.sub).select("role").lean();
+  const isAdmin = dbUser?.role === "admin";
+  const filter = isAdmin ? { _id: id } : { _id: id, createdBy: session.sub };
+
+  const updated = await ApiKey.findOneAndUpdate(
+    filter,
     { $set: { revokedAt: new Date() } },
     { new: true },
   );

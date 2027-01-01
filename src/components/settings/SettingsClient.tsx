@@ -31,6 +31,7 @@ import {
   CardTitle,
   Tabs,
 } from "@/components/ui";
+import { SITE_CONFIG } from "@/config/siteConfig";
 import { cn } from "@/lib/utils";
 import { ApiAccessPanel } from "./ApiAccessPanel";
 
@@ -50,12 +51,13 @@ export interface SettingsClientProps {
     role: string;
     emailVerified?: boolean;
   };
+  r2BucketName?: string;
   envStatuses: EnvServiceStatus[];
 }
 
 type SettingsMainTab = "general" | "api-access" | "logs" | "environment";
 
-export function SettingsClient({ user, envStatuses }: SettingsClientProps) {
+export function SettingsClient({ user, r2BucketName = "androom-3d", envStatuses }: SettingsClientProps) {
   const router = useRouter();
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
@@ -93,7 +95,7 @@ export function SettingsClient({ user, envStatuses }: SettingsClientProps) {
       };
       if (res.ok) {
         setMaintResult(
-          `Sweep complete: ${json.refreshed ?? 0} tokens refreshed, ${json.refreshFailed ?? 0} failed, ${json.cleanedAssets ?? 0} Cloudinary MP4s cleaned.`,
+          `Sweep complete: ${json.refreshed ?? 0} tokens refreshed, ${json.refreshFailed ?? 0} failed, ${json.cleanedAssets ?? 0} R2 MP4s cleaned.`,
         );
       }
     } finally {
@@ -209,19 +211,25 @@ export function SettingsClient({ user, envStatuses }: SettingsClientProps) {
               ) : null}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => void handleRunMaintenance()}
-                  disabled={maintBusy}
-                >
-                  {maintBusy ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-4 w-4" />
-                  )}
-                  <span>Run Token Refresh &amp; Cleanup Sweep</span>
-                </Button>
+                {user.role === "admin" ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void handleRunMaintenance()}
+                    disabled={maintBusy}
+                  >
+                    {maintBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-4 w-4" />
+                    )}
+                    <span>Run Token Refresh &amp; Cleanup Sweep</span>
+                  </Button>
+                ) : (
+                  <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Token refresh &amp; storage cleanup runs automatically.
+                  </span>
+                )}
 
                 <Button variant="danger" size="sm" onClick={handleLogout} disabled={loggingOut}>
                   <LogOut className="h-4 w-4" />
@@ -234,7 +242,7 @@ export function SettingsClient({ user, envStatuses }: SettingsClientProps) {
           <Card>
             <CardHeader>
               <CardTitle>Appearance</CardTitle>
-              <CardDescription>Choose how Agent Studio looks on your device</CardDescription>
+              <CardDescription>Choose how {SITE_CONFIG.name} looks on your device</CardDescription>
             </CardHeader>
             <CardContent>
               <div className="grid grid-cols-3 gap-2.5">
@@ -269,7 +277,9 @@ export function SettingsClient({ user, envStatuses }: SettingsClientProps) {
       ) : null}
 
       {/* TAB 2: API Access */}
-      {tab === "api-access" ? <ApiAccessPanel /> : null}
+      {tab === "api-access" ? (
+        <ApiAccessPanel isAdmin={user.role === "admin"} r2BucketName={r2BucketName} />
+      ) : null}
 
       {/* TAB 3: Activity Logs */}
       {tab === "logs" ? <ActivityLogsPanel /> : null}

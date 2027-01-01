@@ -5,6 +5,8 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Database,
+  Globe,
   KeyRound,
   Loader2,
   PlaySquare,
@@ -29,11 +31,15 @@ import {
   EmptyState,
   Input,
 } from "@/components/ui";
+import { SITE_CONFIG } from "@/config/siteConfig";
 import { copyToClipboard, formatShortDate } from "@/lib/utils";
-import { API_KEY_SCOPES, type ApiKeyScope } from "@/lib/api-scopes";
+import { API_KEY_SCOPES, type ApiKeyScope, type StoredApiKeyScope } from "@/lib/api-scopes";
 
 const SCOPE_LABELS: Record<ApiKeyScope, { label: string; desc: string }> = {
-  "cloudinary:upload": { label: "cloudinary:upload", desc: "Upload rendered MP4s & thumbnails to Cloudinary" },
+  "r2:upload": {
+    label: "r2:upload",
+    desc: "Upload rendered MP4s & thumbnails to Cloudflare R2 storage",
+  },
   "youtube:publish": { label: "youtube:publish", desc: "Publish videos/Shorts to bound YouTube channel" },
   "tiktok:publish": { label: "tiktok:publish", desc: "Publish/draft videos to bound TikTok channel" },
   "facebook:publish": { label: "facebook:publish", desc: "Publish Reels/Videos to bound Facebook Page" },
@@ -41,11 +47,18 @@ const SCOPE_LABELS: Record<ApiKeyScope, { label: string; desc: string }> = {
   "analytics:read": { label: "analytics:read", desc: "Read views, thumbnails, status & live URLs" },
 };
 
+interface VidbrixChannelSummary {
+  id: string;
+  handle: string;
+  displayName: string;
+  r2Folder?: string;
+}
+
 interface ApiKeyListItem {
   id: string;
   name: string;
   keyPrefix: string;
-  scopes: ApiKeyScope[];
+  scopes: StoredApiKeyScope[];
   status: "active" | "expired" | "revoked";
   channel: {
     id: string;
@@ -71,10 +84,17 @@ interface CreatedBundle {
   };
 }
 
-export function ApiAccessPanel() {
+export function ApiAccessPanel({
+  isAdmin = false,
+  r2BucketName = "androom-3d",
+}: {
+  isAdmin?: boolean;
+  r2BucketName?: string;
+}) {
   const { channels } = useChannelContext();
 
   const [keys, setKeys] = useState<ApiKeyListItem[]>([]);
+  const [vidbrixChannels, setVidbrixChannels] = useState<VidbrixChannelSummary[]>([]);
   const [appUrl, setAppUrl] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [revokingId, setRevokingId] = useState<string | null>(null);
@@ -85,7 +105,7 @@ export function ApiAccessPanel() {
   const [expiryPreset, setExpiryPreset] = useState<"7d" | "30d" | "90d" | "custom">("30d");
   const [customExpiresAt, setCustomExpiresAt] = useState("");
   const [scopes, setScopes] = useState<ApiKeyScope[]>([
-    "cloudinary:upload",
+    "r2:upload",
     "youtube:publish",
     "schedule:manage",
     "analytics:read",
@@ -106,11 +126,18 @@ export function ApiAccessPanel() {
   const loadKeys = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/settings/api-keys", { cache: "no-store" });
-      if (res.ok) {
-        const json = (await res.json()) as { keys?: ApiKeyListItem[]; appUrl?: string };
+      const [keysRes, chRes] = await Promise.all([
+        fetch("/api/settings/api-keys", { cache: "no-store" }),
+        fetch("/api/studio/channels", { cache: "no-store" }),
+      ]);
+      if (keysRes.ok) {
+        const json = (await keysRes.json()) as { keys?: ApiKeyListItem[]; appUrl?: string };
         setKeys(json.keys || []);
         if (json.appUrl) setAppUrl(json.appUrl);
+      }
+      if (chRes.ok) {
+        const chJson = (await chRes.json()) as { channels?: VidbrixChannelSummary[] };
+        setVidbrixChannels(chJson.channels || []);
       }
     } finally {
       setLoading(false);
@@ -454,11 +481,13 @@ export function ApiAccessPanel() {
             <div>
               <CardTitle>Connected Accounts &amp; Destination IDs</CardTitle>
               <CardDescription>
-                Copy explicit YouTube Channel IDs, Facebook Page IDs, or TikTok Account IDs for
-                automated API uploads &amp; AI prompts.
+                Copy explicit YouTube Channel IDs, Facebook Page IDs, TikTok Account IDs, or{" "}
+                {SITE_CONFIG.name} Public Channel IDs (Cloudflare R2 bucket{" "}
+                <code className="rounded bg-zinc-100 px-1 py-0.5 dark:bg-zinc-800">{r2BucketName}</code>
+                ) for automated API uploads &amp; AI prompts.
               </CardDescription>
             </div>
-            {channels.length > 0 ? (
+            {channels.length > 0 || vidbrixChannels.length > 0 ? (
               <Button
                 variant="secondary"
                 size="sm"
@@ -467,9 +496,17 @@ export function ApiAccessPanel() {
                   const fb = channels.filter((c) => c.platform === "facebook");
                   const tt = channels.filter((c) => c.platform === "tiktok");
                   const lines: string[] = [
-                    "# Agent Studio — Connected Destination IDs",
+                    `# ${SITE_CONFIG.name} — Connected Destination IDs (Cloudflare R2: ${r2BucketName})`,
                     `APP_URL=${appUrl || (typeof window !== "undefined" ? window.location.origin : "")}`,
                   ];
+                  if (vidbrixChannels.length > 0) {
+                    lines.push("", `# ${SITE_CONFIG.name} Public Channels (Cloudflare R2 Storage)`);
+                    for (const c of vidbrixChannels) {
+                      lines.push(
+                        `- ${c.displayName} (@${c.handle}): ${c.id}  # r2_folder=channels/${c.r2Folder || c.handle}/`,
+                      );
+                    }
+                  }
                   if (yt.length > 0) {
                     lines.push("", "# YouTube Channels (use as youtube_channel_id or target_id)");
                     for (const c of yt) {
@@ -607,6 +644,57 @@ export function ApiAccessPanel() {
             </div>
           )}
 
+          {vidbrixChannels.length > 0 ? (
+            <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+              <div className="mb-2.5 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Globe className="h-4 w-4 text-emerald-500" />
+                  <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                    {SITE_CONFIG.name} Public Channels (Cloudflare R2)
+                  </span>
+                </div>
+                <Badge variant="neutral">{vidbrixChannels.length}</Badge>
+              </div>
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                {vidbrixChannels.map((vc) => {
+                  const copyKey = `vb-${vc.id}`;
+                  const isCopied = copiedField === copyKey;
+                  const r2Prefix = `channels/${vc.r2Folder || vc.handle}/`;
+                  return (
+                    <div
+                      key={vc.id}
+                      className="flex items-center justify-between gap-2 rounded-md border border-zinc-200 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900/70"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                          {vc.displayName}{" "}
+                          <span className="font-normal text-zinc-500">@{vc.handle}</span>
+                        </p>
+                        <code className="mt-0.5 block truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                          {vc.id} · {r2Prefix}
+                        </code>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        className="shrink-0"
+                        onClick={() => void copyText(copyKey, vc.id)}
+                      >
+                        {isCopied ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-500" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        <span>{isCopied ? "Copied!" : "Copy ID"}</span>
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
           {/* Explicit Destination ID API Example */}
           <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/70">
             <div className="mb-2 flex items-center justify-between gap-2">
@@ -668,6 +756,40 @@ Content-Type: application/json
   "schedule_mode": "next_slot"
 }`}
             </pre>
+          </div>
+
+          {/* Live Vidbrix & Cloudflare R2 API Reference */}
+          <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/70">
+            <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+              <Database className="h-3.5 w-3.5 text-zinc-500" />
+              <span>{SITE_CONFIG.name} &amp; Cloudflare R2 API Endpoints</span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 text-[11px] font-mono text-zinc-700 dark:text-zinc-300 md:grid-cols-2">
+              <div className="rounded-md border border-zinc-200 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+                <p className="mb-1 font-sans text-[11px] font-semibold text-zinc-900 dark:text-zinc-100">
+                  Automation &amp; Cloudflare R2 ({r2BucketName})
+                </p>
+                <p>POST /api/v1/upload (scope: r2:upload)</p>
+                <p>POST /api/v1/publish</p>
+                <p>GET  /api/v1/channels · /api/v1/analytics</p>
+                <p>GET  /api/media/r2-file?key=... (HTTP 206)</p>
+                <p>GET  /api/public/media?key=... (HTTP 206)</p>
+              </div>
+              <div className="rounded-md border border-zinc-200 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+                <p className="mb-1 font-sans text-[11px] font-semibold text-zinc-900 dark:text-zinc-100">
+                  {isAdmin ? "Public Platform & Admin Search Console" : "Public Platform & Sitemap"}
+                </p>
+                <p>GET  /api/public/videos · /api/public/search/suggest</p>
+                <p>GET  /api/studio/public-videos/sitemap-status</p>
+                <p>GET  /sitemap.xml (Approved videos only)</p>
+                {isAdmin ? (
+                  <>
+                    <p>POST /api/admin/search-console/sitemap</p>
+                    <p>POST /api/admin/search-console/inspect</p>
+                  </>
+                ) : null}
+              </div>
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -748,7 +870,7 @@ Content-Type: application/json
                           key={s}
                           className="rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400"
                         >
-                          {s}
+                          {s === "cloudinary:upload" ? "r2:upload (legacy)" : s}
                         </code>
                       ))}
                     </div>
