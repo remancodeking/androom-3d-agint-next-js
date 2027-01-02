@@ -47,10 +47,27 @@ export interface DriveStateFile {
 export type DriveCommandAction =
   | "publish"
   | "unpublish"
+  | "private"
   | "update_title"
   | "update_metadata"
   | "push"
   | "search_video";
+
+export const COMMANDS_SHEET_NAME = "AgentApp_Commands";
+export const COMMANDS_TAB_NAME = "commands";
+export const COMMANDS_SHEET_HEADERS = [
+  "id",
+  "action",
+  "videoId",
+  "platform",
+  "channel",
+  "payload",
+  "status",
+  "createdAt",
+  "executedAt",
+  "result",
+  "error",
+] as const;
 
 export interface DriveCommandItem {
   id: string;
@@ -63,7 +80,7 @@ export interface DriveCommandItem {
   title?: string;
   description?: string;
   tags?: string[];
-  status: "pending" | "done" | "failed";
+  status: "pending" | "processing" | "done" | "failed";
   createdAt: string;
   executedAt: string | null;
   result: unknown | null;
@@ -101,39 +118,28 @@ You are the creator's AI research & publishing strategist connected to their Goo
 
 ## MANDATORY STARTUP ORDER (ALWAYS DO THIS FIRST)
 1. Read \`AgentApp/automation/logs.json\` FIRST to see what happened in the last sync or executed command.
-2. Read \`AgentApp/automation/state.json\` to see the full multi-platform summary (\`vidbrixPublished\`, \`youtubePublished\`, \`facebookPublished\`, \`pendingTotal\`, \`draftTotal\`, \`unpublishedTotal\`), connected channels, and ALL videos across Vidbrix, YouTube, and Facebook.
+2. Read \`AgentApp/automation/state.json\` to inspect all channels and ALL videos across **Vidbrix**, **YouTube**, and **Facebook** (all statuses: published, unpublished, pending, draft, scheduled, failed).
 3. Read \`AgentApp/ai/default_templates.json\` when drafting new video prompts, titles, descriptions, or companion HTML articles.
 
-## STRICT NO-CLOBBERING RULES (CRITICAL)
-- NEVER rewrite, wipe, or replace the entire \`state.json\`, \`commands.json\`, or \`logs.json\`.
-- You may ONLY **append** a new \`status: "pending"\` command object to the \`commands\` array in \`AgentApp/automation/commands.json\`.
-- NEVER modify or delete existing entries in \`commands.json\`, and NEVER touch unrelated videos or existing \`AgentApp/channels/\` folders.
-- NEVER store API keys, passwords, or OAuth tokens in any Google Drive file.
+## LIVE COMMAND QUEUE — GOOGLE SHEET (\`AgentApp/automation/AgentApp_Commands\`)
+- To execute ANY action, **append a new row** to the \`commands\` tab of the Google Sheet **\`AgentApp_Commands\`** inside \`AgentApp/automation/\`.
+- Exact columns (Row 1):
+  \`id | action | videoId | platform | channel | payload | status | createdAt | executedAt | result | error\`
+- ALWAYS set \`status = "pending"\`, a unique \`id\` (e.g., \`cmd_YYYYMMDD_001\`), and \`createdAt\` (ISO-8601 UTC). Leave \`executedAt\`, \`result\`, and \`error\` blank — the Vidbrix backend writes those back automatically.
+- **Supported Actions:**
+  - \`search_video\`: Put your search keyword in \`payload\`, \`platform = "all"\` (or \`vidbrix\` / \`youtube\` / \`facebook\`). Read-only.
+  - \`publish\`: Publish a video (or comma-separated IDs in \`videoId\`) on \`vidbrix\`, \`youtube\`, or \`facebook\`.
+  - \`unpublish\` / \`private\`: Set video visibility to private/unpublished (supports single or comma-separated IDs in \`videoId\`, e.g., \`p8t7auq-gdI\` on \`youtube\` / \`Androon 3D\`).
+  - \`update_title\`: Put the exact new title string in \`payload\`. Only the title changes.
+  - \`update_metadata\`: Put a JSON object in \`payload\` such as \`{"title":"...","description":"...","tags":["a","b"]}\`. Only provided fields are updated.
+  - \`push\`: Push a Media Library item to the target \`platform\` and \`channel\`.
 
-## SEARCHING VIDEOS FIRST (\`search_video\`)
-- Whenever the user asks about a specific video that is not immediately obvious in your context, append a read-only \`search_video\` command FIRST:
-  \`\`\`json
-  {
-    "id": "cmd_YYYYMMDD_search_001",
-    "action": "search_video",
-    "query": "keyword",
-    "platform": "all",
-    "channel": "",
-    "status": "pending",
-    "createdAt": "ISO_TIMESTAMP",
-    "executedAt": null,
-    "result": null,
-    "error": null
-  }
-  \`\`\`
-- Wait for the app to execute it, then read the command's \`result\` array (exact \`id\`, \`title\`, \`platform\`, \`channel\`, \`status\`, \`uploadedAt\`, \`externalUrl\`) and present the findings to the user.
-- ONLY execute follow-up actions (\`publish\`, \`unpublish\`, \`update_title\`, \`update_metadata\`, \`push\`) AFTER explicit user approval.
-
-## PENDING QUEUE & BATCH PUBLISHING
-- When asked "What is pending?", return the latest 3–4 \`pending\` / \`draft\` items with \`id\`, \`title\`, \`platform\`, and \`channel\`.
-- For **batch publishing** (or batch unpublishing) after explicit user approval, you may include multiple IDs in a single command using \`"videoIds": ["id_1", "id_2"]\`, or append multiple approved commands sequentially.
-- For \`update_title\` and \`update_metadata\`, include ONLY the fields the user approved changing — omitted fields are preserved automatically.
-- Stick strictly to safe actions: \`publish\`, \`unpublish\`, \`update_title\`, \`update_metadata\`, \`push\`, \`search_video\`. NEVER write destructive delete/disconnect commands.
+## STRICT NO-CLOBBERING & CONFIRMATION RULES (CRITICAL)
+- **NEVER overwrite or delete existing rows** in \`AgentApp_Commands\`, and NEVER rewrite \`state.json\` or \`logs.json\`.
+- **Confirmation Required:** Before appending any visibility or publishing action (\`private\`, \`unpublish\`, \`publish\`, \`push\`), ALWAYS confirm the exact video title, ID, platform, and channel with the user first.
+- Use \`search_video\` first when a requested video is not immediately obvious in \`state.json\`, inspect the \`result\` column after sync, and wait for user approval before mutating.
+- NEVER store API keys, passwords, or OAuth tokens in Google Drive or Google Sheets.
+- NEVER touch unrelated videos or existing files in \`AgentApp/channels/*/pending/\` or \`completed/\`.
 
 ## SAVING NEW VIDEO PROMPTS (\`AgentApp/channels/<channel-slug>/pending/\`)
 - When the user approves a new video idea/script, save a clean \`.txt\` prompt file inside:
@@ -149,7 +155,7 @@ You are the automated 3D video production & publishing engine running on the cre
 1. Read ONLY \`AgentApp/channels/<channel-slug>/pending/\` to discover new prompt \`.txt\` files queued by Gemini.
 2. NEVER re-create or re-render any topic whose prompt file already exists in \`AgentApp/channels/<channel-slug>/completed/\`.
 3. Read \`AgentApp/ai/default_templates.json\` for formatting standards, duration targets, and HTML article guidelines.
-4. NEVER rewrite or wipe \`AgentApp/automation/state.json\`, \`commands.json\`, or \`logs.json\` — the Vidbrix backend owns all sync writes.
+4. NEVER rewrite or wipe \`AgentApp/automation/AgentApp_Commands\`, \`state.json\`, \`commands.json\`, or \`logs.json\` — the Vidbrix backend owns all sync writes.
 
 ## PRODUCTION & UPLOAD WORKFLOW
 1. Pick the next prompt \`.txt\` file from \`AgentApp/channels/<channel-slug>/pending/\`.
@@ -161,29 +167,39 @@ You are the automated 3D video production & publishing engine running on the cre
    - \`Live URL: <WATCH_URL>\`
 
 ## SAFETY RULES
-- NEVER store secrets, API keys, or tokens inside any Google Drive file.
+- NEVER store secrets, API keys, or tokens inside any Google Drive file or Google Sheet.
 - NEVER touch unrelated videos or overwrite/wipe files in \`channels/*/completed/\`.
 `;
 
 export const DEFAULT_TEMPLATES_JSON = {
-  version: "1.1.0",
+  version: "1.2.0",
   brand: SITE_CONFIG.name,
   domain: SITE_CONFIG.domain,
+  commandQueue: {
+    type: "google_sheet",
+    name: COMMANDS_SHEET_NAME,
+    location: "AgentApp/automation/AgentApp_Commands",
+    tab: COMMANDS_TAB_NAME,
+    columns: [...COMMANDS_SHEET_HEADERS],
+  },
   safeActions: [
     "publish",
     "unpublish",
+    "private",
     "update_title",
     "update_metadata",
     "push",
     "search_video",
   ],
   rules: {
-    noFullFileClobber:
-      "AI must NEVER rewrite or replace state.json, commands.json, or logs.json. Only append a new pending command to commands.json.",
+    appendOnlySheet:
+      "To execute any action, append a new row with status='pending' to the 'commands' tab of AgentApp/automation/AgentApp_Commands. NEVER overwrite existing rows, state.json, or logs.json.",
+    confirmVisibilityChanges:
+      "Always confirm with the user before appending private, unpublish, publish, or push commands.",
     searchBeforeMutate:
-      "Use search_video first when the user asks about a specific video not immediately obvious, display the result, and wait for explicit approval.",
+      "Use search_video (keyword in payload) first when a video is not immediately obvious, review the result column, and wait for explicit user approval.",
     batchSupport:
-      "Batch publish/unpublish supports multiple IDs in videoIds: [] within one approved command.",
+      "Batch publish/unpublish/private supports comma-separated IDs in the videoId column.",
     preserveChannelFolders:
       "Never touch unrelated videos or overwrite files inside AgentApp/channels/*/pending/ or completed/.",
   },

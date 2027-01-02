@@ -8,6 +8,9 @@ import {
   ANTIGRAVITY_PROMPT_TXT,
   buildInitialCommandsFile,
   buildInitialLogsFile,
+  COMMANDS_SHEET_HEADERS,
+  COMMANDS_SHEET_NAME,
+  COMMANDS_TAB_NAME,
   DEFAULT_TEMPLATES_JSON,
   GEMINI_PROMPT_TXT,
   type DriveCommandAction,
@@ -23,7 +26,12 @@ import {
 import { hasMeaningfulArticleContent, sanitizeArticleHtml } from "@/lib/html-sanitizer";
 import { slugify } from "@/lib/public-platform";
 import { ensureFreshChannelToken } from "@/lib/token-queue";
-import { fetchMyYouTubeChannel, fetchMyYouTubeVideos, getYouTubeOAuthConfig } from "@/lib/youtube";
+import {
+  fetchMyYouTubeChannel,
+  fetchMyYouTubeVideos,
+  getYouTubeOAuthConfig,
+  updateYouTubeVideoSurgical,
+} from "@/lib/youtube";
 import {
   ActivityLog,
   CreatorProfile,
@@ -41,6 +49,8 @@ const GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token";
 const GOOGLE_USERINFO_URI = "https://www.googleapis.com/oauth2/v2/userinfo";
 const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
 const DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3";
+const SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
+const SPREADSHEET_MIME_TYPE = "application/vnd.google-apps.spreadsheet";
 
 const DRIVE_OAUTH_SCOPES = [
   "https://www.googleapis.com/auth/drive.file",
@@ -50,6 +60,7 @@ const DRIVE_OAUTH_SCOPES = [
 const SAFE_COMMAND_ACTIONS = new Set<DriveCommandAction>([
   "publish",
   "unpublish",
+  "private",
   "update_title",
   "update_metadata",
   "push",
@@ -882,6 +893,13 @@ export async function initializeUserDriveWorkspace(
     });
   }
 
+  // 3b. Ensure live Google Sheet command queue (`AgentApp/automation/AgentApp_Commands`)
+  try {
+    await ensureCommandsSpreadsheet(accessToken, conn);
+  } catch (sheetErr) {
+    console.error("[google-sheets] Non-fatal init error:", sheetErr);
+  }
+
   const existingLogsId =
     conn.logsFileId || (await findDriveFileInFolder(accessToken, "logs.json", conn.automationFolderId));
   if (existingLogsId) {
@@ -966,6 +984,20 @@ export async function updateUserDriveAiTemplates(
     mimeType: "application/json",
   });
 
+  // Also ensure AgentApp_Commands sheet exists inside automation/ without touching existing rows
+  if (!conn.automationFolderId) {
+    conn.automationFolderId = await findOrCreateDriveFolder(
+      accessToken,
+      "automation",
+      conn.rootFolderId,
+    );
+  }
+  try {
+    await ensureCommandsSpreadsheet(accessToken, conn);
+  } catch (sheetErr) {
+    console.error("[google-sheets] Non-fatal template sync error:", sheetErr);
+  }
+
   conn.lastAppWriteAt = new Date();
   await conn.save();
 
@@ -979,8 +1011,547 @@ export async function updateUserDriveAiTemplates(
 }
 
 // ---------------------------------------------------------------------------
+// Google Sheets Live Command Queue (`AgentApp/automation/AgentApp_Commands`)
+// ---------------------------------------------------------------------------
+
+export interface SheetCommandRow {
+  rowNumber: number; // 1-based row index in Google Sheet (data rows start at 2)
+  id: string;
+  action: string;
+  videoId: string;
+  platform: string;
+  channel: string;
+  payload: string;
+  status: string;
+  createdAt: string;
+  executedAt: string;
+  result: string;
+  error: string;
+}
+
+async function findSpreadsheetInFolder(
+  accessToken: string,
+  name: string,
+  parentId: string,
+): Promise<string | null> {
+  const safeName = name.replace(/'/g, "\\'");
+  const q = `name = '${safeName}' and mimeType = '${SPREADSHEET_MIME_TYPE}' and '${parentId}' in parents and trashed = false`;
+  const params = new URLSearchParams({ q, fields: "files(id,name)", pageSize: "5" });
+  const res = await fetch(`${DRIVE_API_BASE}/files?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    cache: "no-store",
+  });
+  if (!res.ok) return null;
+  const json = (await res.json()) as { files?: Array<{ id: string }> };
+  return json.files?.[0]?.id || null;
+}
+
+/**
+ * Ensures `AgentApp/automation/AgentApp_Commands` exists with a `commands` tab
+ * and the exact Row 1 header columns. Never deletes or overwrites existing rows.
+ */
+export async function ensureCommandsSpreadsheet(
+  accessToken: string,
+  conn: IGoogleDriveConnection,
+): Promise<string> {
+  if (!conn.automationFolderId) {
+    throw new Error("automation/ folder is not initialized.");
+  }
+
+  let sheetId = (conn.commandsSheetId || "").trim();
+
+  // Verify existing sheetId is still alive and not trashed
+  if (sheetId) {
+    const check = await fetch(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(sheetId)}?fields=id,trashed`,
+      { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" },
+    );
+    if (!check.ok) {
+      sheetId = "";
+    } else {
+      const meta = (await check.json().catch(() => ({}))) as { trashed?: boolean };
+      if (meta.trashed) sheetId = "";
+    }
+  }
+
+  // Search automation/ folder for an existing AgentApp_Commands sheet
+  if (!sheetId) {
+    const found = await findSpreadsheetInFolder(
+      accessToken,
+      COMMANDS_SHEET_NAME,
+      conn.automationFolderId,
+    );
+    if (found) sheetId = found;
+  }
+
+  // Create spreadsheet directly inside AgentApp/automation/ if missing
+  let newlyCreated = false;
+  if (!sheetId) {
+    const createRes = await fetch(`${DRIVE_API_BASE}/files?fields=id`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        name: COMMANDS_SHEET_NAME,
+        mimeType: SPREADSHEET_MIME_TYPE,
+        parents: [conn.automationFolderId],
+      }),
+      cache: "no-store",
+    });
+    const createJson = (await createRes.json().catch(() => ({}))) as {
+      id?: string;
+      error?: { message?: string };
+    };
+    if (!createRes.ok || !createJson.id) {
+      throw new Error(
+        createJson.error?.message ||
+          `Failed to create ${COMMANDS_SHEET_NAME} Google Sheet (HTTP ${createRes.status}).`,
+      );
+    }
+    sheetId = createJson.id;
+    newlyCreated = true;
+  }
+
+  // Inspect tabs via Google Sheets API
+  const metaRes = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}?fields=sheets(properties(sheetId,title))`,
+    { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" },
+  );
+  const metaJson = (await metaRes.json().catch(() => ({}))) as {
+    sheets?: Array<{ properties?: { sheetId?: number; title?: string } }>;
+    error?: { message?: string };
+  };
+  if (!metaRes.ok) {
+    throw new Error(
+      metaJson.error?.message ||
+        `Google Sheets API error (HTTP ${metaRes.status}). Ensure Google Sheets API is enabled in Google Cloud Console.`,
+    );
+  }
+
+  const tabs = metaJson.sheets || [];
+  const hasCommandsTab = tabs.some(
+    (s) => (s.properties?.title || "").toLowerCase() === COMMANDS_TAB_NAME,
+  );
+
+  if (!hasCommandsTab) {
+    const firstSheetId = tabs[0]?.properties?.sheetId;
+    const requests =
+      newlyCreated && typeof firstSheetId === "number"
+        ? [
+            {
+              updateSheetProperties: {
+                properties: { sheetId: firstSheetId, title: COMMANDS_TAB_NAME },
+                fields: "title",
+              },
+            },
+          ]
+        : [
+            {
+              addSheet: {
+                properties: { title: COMMANDS_TAB_NAME },
+              },
+            },
+          ];
+
+    const batchRes = await fetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}:batchUpdate`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ requests }),
+        cache: "no-store",
+      },
+    );
+    if (!batchRes.ok) {
+      const errJson = (await batchRes.json().catch(() => ({}))) as {
+        error?: { message?: string };
+      };
+      throw new Error(
+        errJson.error?.message || `Failed to create "${COMMANDS_TAB_NAME}" tab in ${COMMANDS_SHEET_NAME}.`,
+      );
+    }
+  }
+
+  // Ensure Row 1 header columns exist (ONLY write if Row 1 is empty — never overwrite existing rows)
+  const headerRange = encodeURIComponent(`${COMMANDS_TAB_NAME}!A1:K1`);
+  const headerRes = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}/values/${headerRange}`,
+    { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" },
+  );
+  const headerJson = (await headerRes.json().catch(() => ({}))) as {
+    values?: string[][];
+  };
+  const existingHeader = headerJson.values?.[0] || [];
+  const hasAnyHeaderCell = existingHeader.some((c) => String(c || "").trim().length > 0);
+
+  if (!hasAnyHeaderCell) {
+    await fetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(sheetId)}/values/${headerRange}?valueInputOption=RAW`,
+      {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          range: `${COMMANDS_TAB_NAME}!A1:K1`,
+          majorDimension: "ROWS",
+          values: [[...COMMANDS_SHEET_HEADERS]],
+        }),
+        cache: "no-store",
+      },
+    );
+  }
+
+  conn.commandsSheetId = sheetId;
+  return sheetId;
+}
+
+async function readCommandsSheetRows(
+  accessToken: string,
+  spreadsheetId: string,
+): Promise<SheetCommandRow[]> {
+  const range = encodeURIComponent(`${COMMANDS_TAB_NAME}!A2:K1000`);
+  const res = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${range}`,
+    { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" },
+  );
+  if (!res.ok) {
+    const errJson = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+    throw new Error(
+      errJson.error?.message || `Failed to read ${COMMANDS_SHEET_NAME} rows (HTTP ${res.status}).`,
+    );
+  }
+  const json = (await res.json()) as { values?: string[][] };
+  const rows = Array.isArray(json.values) ? json.values : [];
+
+  return rows.map((cols, idx) => ({
+    rowNumber: idx + 2,
+    id: String(cols[0] ?? "").trim(),
+    action: String(cols[1] ?? "").trim().toLowerCase(),
+    videoId: String(cols[2] ?? "").trim(),
+    platform: String(cols[3] ?? "").trim().toLowerCase(),
+    channel: String(cols[4] ?? "").trim(),
+    payload: String(cols[5] ?? "").trim(),
+    status: String(cols[6] ?? "").trim().toLowerCase(),
+    createdAt: String(cols[7] ?? "").trim(),
+    executedAt: String(cols[8] ?? "").trim(),
+    result: String(cols[9] ?? "").trim(),
+    error: String(cols[10] ?? "").trim(),
+  }));
+}
+
+/**
+ * Surgically updates ONLY columns G (`status`) and optionally I:K (`executedAt`, `result`, `error`)
+ * on the exact target row — never touches columns A:F, H, or any other row in the sheet.
+ */
+async function updateCommandSheetRowCells(
+  accessToken: string,
+  spreadsheetId: string,
+  rowNumber: number,
+  fields: {
+    status: "processing" | "done" | "failed";
+    executedAt?: string;
+    result?: string;
+    error?: string;
+  },
+): Promise<void> {
+  const data: Array<{ range: string; values: string[][] }> = [
+    {
+      range: `${COMMANDS_TAB_NAME}!G${rowNumber}:G${rowNumber}`,
+      values: [[fields.status]],
+    },
+  ];
+
+  if (
+    fields.executedAt !== undefined ||
+    fields.result !== undefined ||
+    fields.error !== undefined
+  ) {
+    // Google Sheets single cell limit is 50,000 chars; cap safely at 45,000 chars
+    const safeResult = (fields.result ?? "").slice(0, 45_000);
+    const safeError = (fields.error ?? "").slice(0, 5_000);
+    data.push({
+      range: `${COMMANDS_TAB_NAME}!I${rowNumber}:K${rowNumber}`,
+      values: [[fields.executedAt ?? "", safeResult, safeError]],
+    });
+  }
+
+  const res = await fetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        valueInputOption: "RAW",
+        data,
+      }),
+      cache: "no-store",
+    },
+  );
+  if (!res.ok) {
+    const errJson = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+    throw new Error(
+      errJson.error?.message || `Failed to update row ${rowNumber} in ${COMMANDS_SHEET_NAME}.`,
+    );
+  }
+}
+
+export function parseSheetRowToCommand(
+  row: SheetCommandRow,
+): { ok: true; cmd: DriveCommandItem } | { ok: false; error: string } {
+  const action = row.action as DriveCommandAction;
+  const rawPlatform = row.platform || (action === "search_video" ? "all" : "vidbrix");
+  const platform: DriveCommandItem["platform"] =
+    rawPlatform === "youtube" || rawPlatform === "facebook" || rawPlatform === "all"
+      ? rawPlatform
+      : "vidbrix";
+
+  const splitIds = row.videoId
+    ? row.videoId
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+
+  const cmd: DriveCommandItem = {
+    id: row.id || `row_${row.rowNumber}`,
+    action,
+    videoId: splitIds.length === 1 ? splitIds[0] : "",
+    videoIds: splitIds.length > 1 ? splitIds : undefined,
+    platform,
+    channel: row.channel,
+    status: "pending",
+    createdAt: row.createdAt || new Date().toISOString(),
+    executedAt: null,
+    result: null,
+    error: null,
+  };
+
+  if (action === "search_video") {
+    cmd.query = row.payload;
+  } else if (action === "update_title") {
+    cmd.title = row.payload;
+  } else if (action === "update_metadata") {
+    if (!row.payload) {
+      return {
+        ok: false,
+        error: 'Missing JSON payload for update_metadata (e.g. {"title":"...","description":"...","tags":[...]}).',
+      };
+    }
+    try {
+      const parsed = JSON.parse(row.payload) as {
+        title?: string;
+        description?: string;
+        tags?: string[];
+      };
+      if (typeof parsed.title === "string") cmd.title = parsed.title;
+      if (typeof parsed.description === "string") cmd.description = parsed.description;
+      if (Array.isArray(parsed.tags)) cmd.tags = parsed.tags.map((t) => String(t));
+    } catch {
+      return { ok: false, error: "Invalid JSON in payload column for update_metadata." };
+    }
+  } else if (row.payload) {
+    // Optional JSON payload for publish / push / unpublish / private
+    if (row.payload.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(row.payload) as {
+          title?: string;
+          description?: string;
+          tags?: string[];
+        };
+        if (typeof parsed.title === "string") cmd.title = parsed.title;
+        if (typeof parsed.description === "string") cmd.description = parsed.description;
+        if (Array.isArray(parsed.tags)) cmd.tags = parsed.tags.map((t) => String(t));
+      } catch {
+        // Ignore non-JSON note payload for publish/private
+      }
+    }
+  }
+
+  return { ok: true, cmd };
+}
+
+// ---------------------------------------------------------------------------
 // Safe Command Queue Executor (With Lock, Idempotency, Batch & Search Support)
 // ---------------------------------------------------------------------------
+
+async function executeExternalYouTubeMutation(
+  userId: string,
+  videoId: string,
+  cmd: DriveCommandItem,
+): Promise<{ ok: boolean; videoId: string; title?: string; source: "youtube"; note: string }> {
+  const ytAccounts = await PlatformAccount.find({
+    userId,
+    platform: "youtube",
+    connected: true,
+  })
+    .select("+accessToken +refreshToken")
+    .sort({ isDefault: -1, updatedAt: -1 });
+
+  if (ytAccounts.length === 0) {
+    return {
+      ok: false,
+      videoId,
+      source: "youtube",
+      note: "No connected YouTube channel found for your account.",
+    };
+  }
+
+  // Prioritize channel matching `cmd.channel` (by name, handle, or channelId) if specified
+  const channelHint = (cmd.channel || "").trim().toLowerCase();
+  const ordered = channelHint
+    ? [
+        ...ytAccounts.filter(
+          (a) =>
+            (a.accountName || "").toLowerCase() === channelHint ||
+            (a.handle || "").toLowerCase() === channelHint ||
+            (a.channelId || "").toLowerCase() === channelHint ||
+            (a.accountName || "").toLowerCase().includes(channelHint),
+        ),
+        ...ytAccounts.filter(
+          (a) =>
+            (a.accountName || "").toLowerCase() !== channelHint &&
+            (a.handle || "").toLowerCase() !== channelHint &&
+            (a.channelId || "").toLowerCase() !== channelHint &&
+            !(a.accountName || "").toLowerCase().includes(channelHint),
+        ),
+      ]
+    : ytAccounts;
+
+  const patch: {
+    privacyStatus?: "public" | "private" | "unlisted";
+    title?: string;
+    description?: string;
+    tags?: string[];
+  } = {};
+
+  if (cmd.action === "private" || cmd.action === "unpublish") {
+    patch.privacyStatus = "private";
+  } else if (cmd.action === "publish" || cmd.action === "push") {
+    patch.privacyStatus = "public";
+    if (cmd.title?.trim()) patch.title = cmd.title.trim();
+    if (cmd.description?.trim()) patch.description = cmd.description.trim();
+    if (Array.isArray(cmd.tags) && cmd.tags.length > 0) patch.tags = cmd.tags;
+  } else if (cmd.action === "update_title") {
+    if (!cmd.title?.trim()) {
+      return { ok: false, videoId, source: "youtube", note: "Missing new title for update_title." };
+    }
+    patch.title = cmd.title.trim();
+  } else if (cmd.action === "update_metadata") {
+    if (cmd.title?.trim()) patch.title = cmd.title.trim();
+    if (cmd.description?.trim()) patch.description = cmd.description.trim();
+    if (Array.isArray(cmd.tags) && cmd.tags.length > 0) patch.tags = cmd.tags;
+  }
+
+  let lastError = `YouTube video "${videoId}" not found on your connected channels.`;
+  for (const acc of ordered) {
+    const tokenRes = await ensureFreshChannelToken(acc);
+    if (!tokenRes.ok) {
+      lastError = tokenRes.error || lastError;
+      continue;
+    }
+    const res = await updateYouTubeVideoSurgical(tokenRes.accessToken, videoId, patch);
+    if (res.ok) {
+      return {
+        ok: true,
+        videoId: res.id,
+        title: res.title,
+        source: "youtube",
+        note: `Updated YouTube video "${res.title}" (${res.id}) on ${acc.accountName || acc.handle} -> privacyStatus=${res.privacyStatus}.`,
+      };
+    }
+    lastError = res.error;
+  }
+
+  return { ok: false, videoId, source: "youtube", note: lastError };
+}
+
+async function executeExternalFacebookMutation(
+  userId: string,
+  videoId: string,
+  cmd: DriveCommandItem,
+): Promise<{ ok: boolean; videoId: string; title?: string; source: "facebook"; note: string }> {
+  const fbAccounts = await PlatformAccount.find({
+    userId,
+    platform: "facebook",
+    connected: true,
+  })
+    .select("+accessToken")
+    .sort({ isDefault: -1, updatedAt: -1 });
+
+  if (fbAccounts.length === 0) {
+    return {
+      ok: false,
+      videoId,
+      source: "facebook",
+      note: "No connected Facebook Page found for your account.",
+    };
+  }
+
+  const channelHint = (cmd.channel || "").trim().toLowerCase();
+  const ordered = channelHint
+    ? [
+        ...fbAccounts.filter(
+          (a) =>
+            (a.accountName || "").toLowerCase().includes(channelHint) ||
+            (a.channelId || "").toLowerCase() === channelHint,
+        ),
+        ...fbAccounts.filter(
+          (a) =>
+            !(a.accountName || "").toLowerCase().includes(channelHint) &&
+            (a.channelId || "").toLowerCase() !== channelHint,
+        ),
+      ]
+    : fbAccounts;
+
+  const params = new URLSearchParams();
+  if (cmd.action === "private" || cmd.action === "unpublish") {
+    params.set("published", "false");
+  } else if (cmd.action === "publish" || cmd.action === "push") {
+    params.set("published", "true");
+  }
+  if (cmd.title?.trim()) params.set("title", cmd.title.trim());
+  if (cmd.description?.trim()) params.set("description", cmd.description.trim());
+
+  let lastError = `Failed to update Facebook video "${videoId}".`;
+  for (const acc of ordered) {
+    const pageToken = decryptSecret(acc.accessToken || "");
+    if (!pageToken) continue;
+    const bodyParams = new URLSearchParams(params);
+    bodyParams.set("access_token", pageToken);
+
+    const res = await fetch(`https://graph.facebook.com/v22.0/${encodeURIComponent(videoId)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: bodyParams.toString(),
+      cache: "no-store",
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      error?: { message?: string };
+    };
+    if (res.ok && json.success !== false) {
+      return {
+        ok: true,
+        videoId,
+        source: "facebook",
+        note: `Updated Facebook video "${videoId}" on ${acc.accountName || acc.channelId} (${cmd.action}).`,
+      };
+    }
+    lastError = json.error?.message || lastError;
+  }
+
+  return { ok: false, videoId, source: "facebook", note: lastError };
+}
 
 async function executeSingleVideoMutation(
   userId: string,
@@ -988,12 +1559,30 @@ async function executeSingleVideoMutation(
   videoId: string,
   cmd: DriveCommandItem,
 ): Promise<{ ok: boolean; videoId: string; title?: string; source?: string; note: string }> {
-  if (!videoId || !/^[a-f\d]{24}$/i.test(videoId)) {
-    return { ok: false, videoId, note: `Invalid or missing videoId "${videoId}".` };
+  const cleanId = String(videoId || "").trim();
+  if (!cleanId) {
+    return { ok: false, videoId: cleanId, note: `Invalid or missing videoId "${cleanId}".` };
+  }
+
+  const isMongoObjectId = /^[a-f\d]{24}$/i.test(cleanId);
+
+  // External YouTube / Facebook video IDs (non-Mongo IDs such as YouTube "p8t7auq-gdI")
+  if (!isMongoObjectId) {
+    if (cmd.platform === "facebook") {
+      return executeExternalFacebookMutation(userId, cleanId, cmd);
+    }
+    if (cmd.platform === "youtube" || cmd.platform === "all") {
+      return executeExternalYouTubeMutation(userId, cleanId, cmd);
+    }
+    return {
+      ok: false,
+      videoId: cleanId,
+      note: `Video ID "${cleanId}" is not a Vidbrix ID. Set platform to "youtube" or "facebook" for external video IDs.`,
+    };
   }
 
   // 1. Try owned PublicVideo first (strictly scoped to userId)
-  const pubVideo = await PublicVideo.findOne({ _id: videoId, userId });
+  const pubVideo = await PublicVideo.findOne({ _id: cleanId, userId });
   if (pubVideo) {
     if (cmd.action === "publish" || cmd.action === "push") {
       if (typeof cmd.title === "string" && cmd.title.trim()) {
@@ -1005,7 +1594,7 @@ async function executeSingleVideoMutation(
       if (!hasMeaningfulArticleContent(pubVideo.articleContent || "")) {
         return {
           ok: false,
-          videoId,
+          videoId: cleanId,
           title: pubVideo.title,
           source: "public_video",
           note: "Cannot publish Vidbrix public video without a companion HTML article.",
@@ -1016,23 +1605,23 @@ async function executeSingleVideoMutation(
       await pubVideo.save();
       return {
         ok: true,
-        videoId,
+        videoId: cleanId,
         title: pubVideo.title,
         source: "public_video",
         note: `Published Vidbrix video "${pubVideo.title}" (/${pubVideo.slug}).`,
       };
     }
 
-    if (cmd.action === "unpublish") {
+    if (cmd.action === "unpublish" || cmd.action === "private") {
       pubVideo.status = "draft";
       pubVideo.isPublic = false;
       await pubVideo.save();
       return {
         ok: true,
-        videoId,
+        videoId: cleanId,
         title: pubVideo.title,
         source: "public_video",
-        note: `Unpublished Vidbrix video "${pubVideo.title}" back to draft.`,
+        note: `Set Vidbrix video "${pubVideo.title}" to private/draft.`,
       };
     }
 
@@ -1147,7 +1736,7 @@ async function executeSingleVideoMutation(
       };
     }
 
-    if (cmd.action === "unpublish") {
+    if (cmd.action === "unpublish" || cmd.action === "private") {
       asset.status = "draft";
       await asset.save();
       return {
@@ -1155,7 +1744,7 @@ async function executeSingleVideoMutation(
         videoId,
         title: asset.title,
         source: "media_library",
-        note: `Marked Media Library asset "${asset.title}" as draft.`,
+        note: `Marked Media Library asset "${asset.title}" as private/draft.`,
       };
     }
 
@@ -1285,12 +1874,12 @@ export async function executeDriveCommandForUser(
     };
   }
 
-  // Resolve target IDs: supports both single `videoId` and batch `videoIds: []`
+  // Resolve target IDs: supports single `videoId`, comma-separated `videoId`, and batch `videoIds: []`
   const targetIds = Array.from(
     new Set(
       [
         ...(Array.isArray(cmd.videoIds) ? cmd.videoIds : []),
-        ...(cmd.videoId ? [cmd.videoId] : []),
+        ...(cmd.videoId ? String(cmd.videoId).split(",") : []),
       ]
         .map((id) => String(id || "").trim())
         .filter(Boolean),
@@ -1391,8 +1980,31 @@ export async function runUserDriveSyncAndCommands(
 
   try {
     const accessToken = await ensureFreshDriveToken(conn, origin);
+    const processedSet = new Set(conn.lastProcessedCommandIds || []);
 
-    // 1. Read commands.json (preserving all existing entries and templates)
+    // 1A. Ensure & read live Google Sheet command queue (`AgentApp/automation/AgentApp_Commands`)
+    let sheetId = "";
+    let pendingSheetRows: SheetCommandRow[] = [];
+    let sheetErrorNote: string | null = null;
+
+    if (conn.automationFolderId) {
+      try {
+        sheetId = await ensureCommandsSpreadsheet(accessToken, conn);
+        const allSheetRows = await readCommandsSheetRows(accessToken, sheetId);
+        pendingSheetRows = allSheetRows.filter(
+          (r) =>
+            r.status === "pending" &&
+            r.action.length > 0 &&
+            !(r.id && processedSet.has(r.id)),
+        );
+      } catch (sheetErr) {
+        sheetErrorNote =
+          sheetErr instanceof Error ? sheetErr.message : "Google Sheets queue unavailable.";
+        console.error("[google-sheets] Sync read error:", sheetErrorNote);
+      }
+    }
+
+    // 1B. Legacy fallback: read commands.json (preserving all existing entries and templates)
     const rawCommandsText = conn.commandsFileId
       ? await readDriveTextFile(accessToken, conn.commandsFileId)
       : null;
@@ -1414,16 +2026,17 @@ export async function runUserDriveSyncAndCommands(
       }
     }
 
-    const processedSet = new Set(conn.lastProcessedCommandIds || []);
-    const pendingCommands = commandsFile.commands.filter(
+    const pendingJsonCommands = commandsFile.commands.filter(
       (c) => c && c.status === "pending" && c.id && !processedSet.has(c.id),
     );
+
+    const totalPending = pendingSheetRows.length + pendingJsonCommands.length;
 
     // Infinite Loop Protection: if triggered by a webhook shortly after our own write AND no pending commands exist, exit cleanly without writing to Drive!
     const lastWriteMs = conn.lastAppWriteAt ? new Date(conn.lastAppWriteAt).getTime() : 0;
     if (
       triggerSource === "webhook" &&
-      pendingCommands.length === 0 &&
+      totalPending === 0 &&
       Date.now() - lastWriteMs < LOOP_GUARD_WINDOW_MS
     ) {
       return {
@@ -1451,16 +2064,97 @@ export async function runUserDriveSyncAndCommands(
 
     // Build a pre-execution snapshot only if any pending command needs search_video
     let searchSnapshot: DriveStateFile | null = null;
-    if (pendingCommands.some((c) => c.action === "search_video")) {
+    const needsSearchSnapshot =
+      pendingSheetRows.some((r) => r.action === "search_video") ||
+      pendingJsonCommands.some((c) => c.action === "search_video");
+    if (needsSearchSnapshot) {
       searchSnapshot = await buildCompactDriveState(userId, previousState);
     }
 
-    // 2. Execute each pending command once (idempotent by command.id; surgical mutation only)
+    // 2A. Execute pending rows from `AgentApp_Commands` Google Sheet (surgical per-row write-back)
     const newLogs: DriveLogEntry[] = [];
     let succeededCount = 0;
     let failedCount = 0;
 
-    for (const cmd of pendingCommands) {
+    for (const row of pendingSheetRows) {
+      const rowKey = row.id || `sheet_row_${row.rowNumber}`;
+      // Immediately mark row as `processing` so concurrent syncs never double-run it
+      if (sheetId) {
+        await updateCommandSheetRowCells(accessToken, sheetId, row.rowNumber, {
+          status: "processing",
+        });
+      }
+
+      const parsed = parseSheetRowToCommand(row);
+      const executedAt = new Date().toISOString();
+
+      if (!parsed.ok) {
+        failedCount += 1;
+        processedSet.add(rowKey);
+        if (sheetId) {
+          await updateCommandSheetRowCells(accessToken, sheetId, row.rowNumber, {
+            status: "failed",
+            executedAt,
+            result: "",
+            error: parsed.error,
+          });
+        }
+        newLogs.push({
+          id: `log_${Date.now().toString(36)}_${crypto.randomBytes(2).toString("hex")}`,
+          timestamp: executedAt,
+          commandId: rowKey,
+          action: row.action,
+          channel: row.channel,
+          platform: row.platform || "vidbrix",
+          videoId: row.videoId,
+          title: row.payload,
+          status: "failed",
+          note: parsed.error,
+        });
+        continue;
+      }
+
+      const execResult = await executeDriveCommandForUser(userId, parsed.cmd, searchSnapshot);
+      processedSet.add(rowKey);
+
+      if (execResult.ok) succeededCount += 1;
+      else failedCount += 1;
+
+      const formattedResult =
+        execResult.result !== null && execResult.result !== undefined
+          ? typeof execResult.result === "string"
+            ? execResult.result
+            : JSON.stringify(execResult.result)
+          : execResult.note;
+
+      if (sheetId) {
+        await updateCommandSheetRowCells(accessToken, sheetId, row.rowNumber, {
+          status: execResult.ok ? "done" : "failed",
+          executedAt,
+          result: execResult.ok ? formattedResult : "",
+          error: execResult.ok ? "" : execResult.note,
+        });
+      }
+
+      newLogs.push({
+        id: `log_${Date.now().toString(36)}_${crypto.randomBytes(2).toString("hex")}`,
+        timestamp: executedAt,
+        commandId: rowKey,
+        action: parsed.cmd.action,
+        channel: parsed.cmd.channel || "",
+        platform: parsed.cmd.platform || "vidbrix",
+        videoId:
+          parsed.cmd.action === "search_video"
+            ? `query:${parsed.cmd.query || ""}`
+            : row.videoId || "",
+        title: parsed.cmd.title || parsed.cmd.query || "",
+        status: execResult.ok ? "success" : "failed",
+        note: execResult.note,
+      });
+    }
+
+    // 2B. Execute legacy commands.json pending entries (read-only fallback compatibility)
+    for (const cmd of pendingJsonCommands) {
       const execResult = await executeDriveCommandForUser(userId, cmd, searchSnapshot);
       const executedAt = new Date().toISOString();
       cmd.status = execResult.ok ? "done" : "failed";
@@ -1493,8 +2187,8 @@ export async function runUserDriveSyncAndCommands(
       });
     }
 
-    // 3. Write updated commands.json ONLY if commands were executed (preserving all existing commands)
-    if (pendingCommands.length > 0 && conn.automationFolderId) {
+    // 3. Write updated commands.json ONLY if legacy JSON commands were executed
+    if (pendingJsonCommands.length > 0 && conn.automationFolderId) {
       commandsFile.lastUpdated = new Date().toISOString();
       conn.commandsFileId = await createOrUpdateDriveTextFile(accessToken, {
         fileId: conn.commandsFileId || undefined,
@@ -1573,22 +2267,22 @@ export async function runUserDriveSyncAndCommands(
     conn.lastProcessedCommandIds = Array.from(processedSet).slice(-MAX_PROCESSED_IDS);
     conn.lastSyncedAt = new Date();
     conn.lastAppWriteAt = new Date();
-    conn.lastError = null;
+    conn.lastError = sheetErrorNote;
     await conn.save();
 
-    if (pendingCommands.length > 0) {
+    if (totalPending > 0) {
       await ActivityLog.create({
         source: "dashboard",
         userId,
         action: "publish",
         platform: "system",
         status: failedCount > 0 && succeededCount === 0 ? "failed" : "success",
-        reason: `Google Drive (${triggerSource}) executed ${pendingCommands.length} command(s): ${succeededCount} succeeded, ${failedCount} failed.`,
+        reason: `Google Drive (${triggerSource}) executed ${totalPending} command(s): ${succeededCount} succeeded, ${failedCount} failed.`,
       }).catch(() => undefined);
     }
 
     return {
-      executedCount: pendingCommands.length,
+      executedCount: totalPending,
       succeededCount,
       failedCount,
       channelsSynced: syncedChannels.length,
@@ -1644,4 +2338,434 @@ export async function syncUserDriveChannelsIfConnected(userId: string): Promise<
   } catch (err) {
     console.error("[google-drive] Non-blocking channel sync error:", err);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Interactive Folder Explorer (Browse, View, Copy & Protected Deletion Rules)
+// ---------------------------------------------------------------------------
+
+const FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
+const MAX_PREVIEW_BYTES = 2 * 1024 * 1024; // 2 MB text preview cap
+
+const PROTECTED_ROOT_FOLDER_NAMES = new Set(["ai", "automation", "channels", "reports"]);
+const PROTECTED_CORE_FILE_NAMES = new Set([
+  "state.json",
+  "commands.json",
+  "command.json",
+  "agentapp_commands",
+  "logs.json",
+  "gemini_prompt.txt",
+  "antigravity_prompt.txt",
+  "default_templates.json",
+]);
+
+export interface DriveExplorerItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  isFolder: boolean;
+  size: number | null;
+  modifiedTime: string | null;
+  webViewLink: string;
+  protected: boolean;
+  protectedReason: string | null;
+}
+
+export interface DriveBreadcrumb {
+  id: string;
+  name: string;
+}
+
+export class DriveExplorerError extends Error {
+  status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+interface DriveFileMeta {
+  id: string;
+  name: string;
+  mimeType: string;
+  size?: string;
+  modifiedTime?: string;
+  webViewLink?: string;
+  parents?: string[];
+  trashed?: boolean;
+}
+
+async function fetchDriveFileMeta(
+  accessToken: string,
+  fileId: string,
+): Promise<DriveFileMeta | null> {
+  const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,size,modifiedTime,webViewLink,parents,trashed`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    cache: "no-store",
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new DriveExplorerError(`Google Drive API error (HTTP ${res.status}).`, 502);
+  }
+  return (await res.json()) as DriveFileMeta;
+}
+
+/**
+ * Verifies that `targetId` sits inside the user's own `AgentApp/` root folder
+ * and returns the ordered breadcrumb trail from `AgentApp` down to `targetId`.
+ */
+async function verifyAndBuildBreadcrumbs(
+  accessToken: string,
+  targetId: string,
+  rootFolderId: string,
+): Promise<{ meta: DriveFileMeta; breadcrumbs: DriveBreadcrumb[] }> {
+  const visited = new Set<string>();
+  const chain: DriveBreadcrumb[] = [];
+  let currentId = targetId;
+  let targetMeta: DriveFileMeta | null = null;
+
+  for (let depth = 0; depth < 12; depth += 1) {
+    if (!currentId || visited.has(currentId)) break;
+    visited.add(currentId);
+
+    const meta = await fetchDriveFileMeta(accessToken, currentId);
+    if (!meta || meta.trashed) {
+      throw new DriveExplorerError("Folder or file not found in Google Drive.", 404);
+    }
+    if (depth === 0) targetMeta = meta;
+
+    chain.unshift({ id: meta.id, name: meta.name });
+
+    if (meta.id === rootFolderId) {
+      return { meta: targetMeta!, breadcrumbs: chain };
+    }
+
+    const parentId = meta.parents?.[0];
+    if (!parentId) break;
+    currentId = parentId;
+  }
+
+  throw new DriveExplorerError("Access denied: item is outside your AgentApp/ workspace.", 403);
+}
+
+/**
+ * Determines whether a Google Drive item is protected from deletion.
+ * - Protected: `AgentApp/` root, top-level system folders (`ai`, `automation`, `channels`, `reports`),
+ *   and core system/automation files (`state.json`, `commands.json`, `logs.json`, `gemini_prompt.txt`,
+ *   `antigravity_prompt.txt`, `default_templates.json`).
+ * - Deletable: individual channel subfolders inside `channels/<slug>/`, saved prompt `.txt` files
+ *   inside `pending/` or `completed/`, and any other non-core files/folders.
+ */
+export function evaluateDriveItemProtection(
+  conn: Pick<
+    IGoogleDriveConnection,
+    | "rootFolderId"
+    | "aiFolderId"
+    | "automationFolderId"
+    | "channelsFolderId"
+    | "stateFileId"
+    | "commandsFileId"
+    | "commandsSheetId"
+    | "logsFileId"
+    | "geminiPromptFileId"
+    | "antigravityPromptFileId"
+    | "defaultTemplatesFileId"
+  >,
+  item: { id: string; name: string; mimeType: string },
+  parentId: string,
+): { protected: boolean; protectedReason: string | null } {
+  const isFolder = item.mimeType === FOLDER_MIME_TYPE;
+  const lowerName = item.name.trim().toLowerCase();
+
+  // 1. Exact ID match against tracked system folders
+  const protectedFolderIds = new Set(
+    [conn.rootFolderId, conn.aiFolderId, conn.automationFolderId, conn.channelsFolderId].filter(
+      Boolean,
+    ),
+  );
+  if (protectedFolderIds.has(item.id)) {
+    return { protected: true, protectedReason: "Core system folder" };
+  }
+
+  // 2. Exact ID match against tracked core files
+  const protectedFileIds = new Set(
+    [
+      conn.stateFileId,
+      conn.commandsFileId,
+      conn.commandsSheetId,
+      conn.logsFileId,
+      conn.geminiPromptFileId,
+      conn.antigravityPromptFileId,
+      conn.defaultTemplatesFileId,
+    ].filter(Boolean),
+  );
+  if (protectedFileIds.has(item.id)) {
+    return { protected: true, protectedReason: "Core system file" };
+  }
+
+  // 3. Top-level protected folders directly inside AgentApp/ (e.g., reports/, channels/, ai/, automation/)
+  if (isFolder && parentId === conn.rootFolderId && PROTECTED_ROOT_FOLDER_NAMES.has(lowerName)) {
+    return { protected: true, protectedReason: "Protected workspace folder" };
+  }
+
+  // 4. Core automation/AI filenames
+  if (!isFolder && PROTECTED_CORE_FILE_NAMES.has(lowerName)) {
+    return { protected: true, protectedReason: "Core automation file" };
+  }
+
+  return { protected: false, protectedReason: null };
+}
+
+function buildFallbackDriveLink(id: string, isFolder: boolean): string {
+  return isFolder
+    ? `https://drive.google.com/drive/folders/${encodeURIComponent(id)}`
+    : `https://drive.google.com/file/d/${encodeURIComponent(id)}/view`;
+}
+
+export async function listUserDriveFolder(
+  userId: string,
+  requestedFolderId?: string | null,
+): Promise<{
+  currentFolder: { id: string; name: string; webViewLink: string };
+  rootFolderId: string;
+  breadcrumbs: DriveBreadcrumb[];
+  items: DriveExplorerItem[];
+}> {
+  if (!isDatabaseConfigured()) {
+    throw new DriveExplorerError("Database is not configured.", 500);
+  }
+  await connectDB();
+
+  const conn = await GoogleDriveConnection.findOne({ userId, connected: true }).select(
+    "+accessToken +refreshToken",
+  );
+  if (!conn || !conn.rootFolderId) {
+    throw new DriveExplorerError("Google Drive is not connected for your account.", 404);
+  }
+
+  const accessToken = await ensureFreshDriveToken(conn);
+  const folderId = (requestedFolderId || "").trim() || conn.rootFolderId;
+
+  const { meta, breadcrumbs } = await verifyAndBuildBreadcrumbs(
+    accessToken,
+    folderId,
+    conn.rootFolderId,
+  );
+  if (meta.mimeType !== FOLDER_MIME_TYPE) {
+    throw new DriveExplorerError("Requested item is not a folder.", 400);
+  }
+
+  const q = `'${folderId.replace(/'/g, "\\'")}' in parents and trashed = false`;
+  const params = new URLSearchParams({
+    q,
+    fields: "files(id,name,mimeType,size,modifiedTime,webViewLink)",
+    orderBy: "folder,name",
+    pageSize: "200",
+  });
+
+  const res = await fetch(`${DRIVE_API_BASE}/files?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new DriveExplorerError(`Failed to list Google Drive folder (HTTP ${res.status}).`, 502);
+  }
+
+  const json = (await res.json()) as { files?: DriveFileMeta[] };
+  const rawFiles = Array.isArray(json.files) ? json.files : [];
+
+  const items: DriveExplorerItem[] = rawFiles.map((f) => {
+    const isFolder = f.mimeType === FOLDER_MIME_TYPE;
+    const protection = evaluateDriveItemProtection(conn, f, folderId);
+    const parsedSize = typeof f.size === "string" && /^\d+$/.test(f.size) ? Number(f.size) : null;
+
+    return {
+      id: f.id,
+      name: f.name,
+      mimeType: f.mimeType,
+      isFolder,
+      size: isFolder ? null : parsedSize,
+      modifiedTime: f.modifiedTime || null,
+      webViewLink: f.webViewLink || buildFallbackDriveLink(f.id, isFolder),
+      protected: protection.protected,
+      protectedReason: protection.protectedReason,
+    };
+  });
+
+  // Sort folders first, then alphabetically by name
+  items.sort((a, b) => {
+    if (a.isFolder !== b.isFolder) return a.isFolder ? -1 : 1;
+    return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+  });
+
+  return {
+    currentFolder: {
+      id: meta.id,
+      name: meta.name,
+      webViewLink: meta.webViewLink || buildFallbackDriveLink(meta.id, true),
+    },
+    rootFolderId: conn.rootFolderId,
+    breadcrumbs,
+    items,
+  };
+}
+
+function isPreviewableTextFile(name: string, mimeType: string): boolean {
+  if (
+    mimeType.startsWith("text/") ||
+    mimeType === "application/json" ||
+    mimeType === "application/javascript" ||
+    mimeType === "application/xml" ||
+    mimeType === "application/x-yaml"
+  ) {
+    return true;
+  }
+  const lower = name.toLowerCase();
+  return (
+    lower.endsWith(".txt") ||
+    lower.endsWith(".json") ||
+    lower.endsWith(".md") ||
+    lower.endsWith(".csv") ||
+    lower.endsWith(".yaml") ||
+    lower.endsWith(".yml") ||
+    lower.endsWith(".html") ||
+    lower.endsWith(".xml") ||
+    lower.endsWith(".log")
+  );
+}
+
+export async function readUserDriveFileContent(
+  userId: string,
+  fileId: string,
+): Promise<{
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number | null;
+  modifiedTime: string | null;
+  webViewLink: string;
+  protected: boolean;
+  protectedReason: string | null;
+  isBinary: boolean;
+  content: string | null;
+}> {
+  if (!isDatabaseConfigured()) {
+    throw new DriveExplorerError("Database is not configured.", 500);
+  }
+  await connectDB();
+
+  const conn = await GoogleDriveConnection.findOne({ userId, connected: true }).select(
+    "+accessToken +refreshToken",
+  );
+  if (!conn || !conn.rootFolderId) {
+    throw new DriveExplorerError("Google Drive is not connected for your account.", 404);
+  }
+
+  const accessToken = await ensureFreshDriveToken(conn);
+  const { meta } = await verifyAndBuildBreadcrumbs(accessToken, fileId, conn.rootFolderId);
+
+  if (meta.mimeType === FOLDER_MIME_TYPE) {
+    throw new DriveExplorerError("Cannot read text content of a folder.", 400);
+  }
+
+  const parentId = meta.parents?.[0] || "";
+  const protection = evaluateDriveItemProtection(conn, meta, parentId);
+  const parsedSize =
+    typeof meta.size === "string" && /^\d+$/.test(meta.size) ? Number(meta.size) : null;
+  const webViewLink = meta.webViewLink || buildFallbackDriveLink(meta.id, false);
+
+  if (!isPreviewableTextFile(meta.name, meta.mimeType) || (parsedSize && parsedSize > MAX_PREVIEW_BYTES)) {
+    return {
+      id: meta.id,
+      name: meta.name,
+      mimeType: meta.mimeType,
+      size: parsedSize,
+      modifiedTime: meta.modifiedTime || null,
+      webViewLink,
+      protected: protection.protected,
+      protectedReason: protection.protectedReason,
+      isBinary: true,
+      content: null,
+    };
+  }
+
+  const content = await readDriveTextFile(accessToken, meta.id);
+  return {
+    id: meta.id,
+    name: meta.name,
+    mimeType: meta.mimeType,
+    size: parsedSize,
+    modifiedTime: meta.modifiedTime || null,
+    webViewLink,
+    protected: protection.protected,
+    protectedReason: protection.protectedReason,
+    isBinary: false,
+    content: content ?? "",
+  };
+}
+
+export async function deleteUserDriveItem(
+  userId: string,
+  fileId: string,
+): Promise<{ deletedId: string; name: string; isFolder: boolean }> {
+  if (!isDatabaseConfigured()) {
+    throw new DriveExplorerError("Database is not configured.", 500);
+  }
+  await connectDB();
+
+  const conn = await GoogleDriveConnection.findOne({ userId, connected: true }).select(
+    "+accessToken +refreshToken",
+  );
+  if (!conn || !conn.rootFolderId) {
+    throw new DriveExplorerError("Google Drive is not connected for your account.", 404);
+  }
+
+  const accessToken = await ensureFreshDriveToken(conn);
+  const { meta } = await verifyAndBuildBreadcrumbs(accessToken, fileId, conn.rootFolderId);
+  const parentId = meta.parents?.[0] || "";
+  const protection = evaluateDriveItemProtection(conn, meta, parentId);
+
+  if (protection.protected) {
+    throw new DriveExplorerError(
+      `Cannot delete "${meta.name}": ${protection.protectedReason || "Protected item"}.`,
+      403,
+    );
+  }
+
+  // Move to Google Drive Trash (safely removes folders + nested items and hides from trashed=false)
+  const res = await fetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(meta.id)}`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ trashed: true }),
+    cache: "no-store",
+  });
+
+  if (!res.ok) {
+    throw new DriveExplorerError(`Failed to delete "${meta.name}" from Google Drive (HTTP ${res.status}).`, 502);
+  }
+
+  // If the deleted folder was a tracked channel folder, clean up its mapping on the connection
+  const isFolder = meta.mimeType === FOLDER_MIME_TYPE;
+  if (isFolder && Array.isArray(conn.channelFolders) && conn.channelFolders.length > 0) {
+    const before = conn.channelFolders.length;
+    conn.channelFolders = conn.channelFolders.filter(
+      (cf) =>
+        cf.folderId !== meta.id &&
+        cf.pendingFolderId !== meta.id &&
+        cf.completedFolderId !== meta.id,
+    );
+    if (conn.channelFolders.length !== before) {
+      await conn.save();
+    }
+  }
+
+  return {
+    deletedId: meta.id,
+    name: meta.name,
+    isFolder,
+  };
 }

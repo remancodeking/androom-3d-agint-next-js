@@ -1413,3 +1413,145 @@ export async function fetchYouTubeCommentReplies(
     error: null,
   };
 }
+
+/**
+ * Surgically updates a YouTube video's visibility (`privacyStatus`) and/or snippet fields
+ * (`title`, `description`, `tags`). Fetches existing metadata first so omitted fields are
+ * NEVER wiped or reset.
+ */
+export async function updateYouTubeVideoSurgical(
+  accessToken: string,
+  videoId: string,
+  patch: {
+    privacyStatus?: "public" | "private" | "unlisted";
+    title?: string;
+    description?: string;
+    tags?: string[];
+  },
+): Promise<
+  | { ok: true; id: string; title: string; privacyStatus: string; url: string }
+  | { ok: false; error: string }
+> {
+  const cleanId = videoId.trim();
+  if (!cleanId) return { ok: false, error: "Missing YouTube videoId." };
+
+  const getRes = await fetch(
+    `${YT_API_BASE}/videos?part=snippet,status&id=${encodeURIComponent(cleanId)}`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+    },
+  );
+  const getJson = (await getRes.json().catch(() => ({}))) as {
+    items?: Array<{
+      id: string;
+      snippet?: {
+        title?: string;
+        description?: string;
+        tags?: string[];
+        categoryId?: string;
+        defaultLanguage?: string;
+      };
+      status?: {
+        privacyStatus?: string;
+        selfDeclaredMadeForKids?: boolean;
+      };
+    }>;
+    error?: { message?: string };
+  };
+
+  if (!getRes.ok) {
+    return {
+      ok: false,
+      error: getJson.error?.message || `YouTube videos.list failed (HTTP ${getRes.status}).`,
+    };
+  }
+
+  const existing = getJson.items?.[0];
+  if (!existing) {
+    return {
+      ok: false,
+      error: `YouTube video "${cleanId}" not found on this connected channel.`,
+    };
+  }
+
+  const wantsSnippet =
+    Boolean(patch.title?.trim()) ||
+    Boolean(patch.description?.trim()) ||
+    (Array.isArray(patch.tags) && patch.tags.length > 0);
+  const wantsStatus = Boolean(patch.privacyStatus);
+
+  if (!wantsSnippet && !wantsStatus) {
+    return { ok: false, error: "No update fields provided for YouTube video." };
+  }
+
+  const parts: string[] = [];
+  const body: Record<string, unknown> = { id: cleanId };
+
+  if (wantsSnippet) {
+    parts.push("snippet");
+    const nextSnippet: Record<string, unknown> = {
+      title: patch.title?.trim() || existing.snippet?.title || "Untitled",
+      description:
+        patch.description?.trim() !== undefined && patch.description?.trim() !== ""
+          ? patch.description.trim()
+          : existing.snippet?.description || "",
+      categoryId: existing.snippet?.categoryId || "22",
+    };
+    const nextTags =
+      Array.isArray(patch.tags) && patch.tags.length > 0 ? patch.tags : existing.snippet?.tags;
+    if (Array.isArray(nextTags) && nextTags.length > 0) {
+      nextSnippet.tags = nextTags;
+    }
+    if (existing.snippet?.defaultLanguage) {
+      nextSnippet.defaultLanguage = existing.snippet.defaultLanguage;
+    }
+    body.snippet = nextSnippet;
+  }
+
+  if (wantsStatus) {
+    parts.push("status");
+    body.status = {
+      privacyStatus: patch.privacyStatus,
+      ...(typeof existing.status?.selfDeclaredMadeForKids === "boolean"
+        ? { selfDeclaredMadeForKids: existing.status.selfDeclaredMadeForKids }
+        : {}),
+    };
+  }
+
+  const putRes = await fetch(
+    `${YT_API_BASE}/videos?part=${encodeURIComponent(parts.join(","))}`,
+    {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+      cache: "no-store",
+    },
+  );
+
+  const putJson = (await putRes.json().catch(() => ({}))) as {
+    id?: string;
+    snippet?: { title?: string };
+    status?: { privacyStatus?: string };
+    error?: { message?: string };
+  };
+
+  if (!putRes.ok) {
+    return {
+      ok: false,
+      error: putJson.error?.message || `YouTube videos.update failed (HTTP ${putRes.status}).`,
+    };
+  }
+
+  return {
+    ok: true,
+    id: putJson.id || cleanId,
+    title: putJson.snippet?.title || patch.title?.trim() || existing.snippet?.title || cleanId,
+    privacyStatus:
+      putJson.status?.privacyStatus || patch.privacyStatus || existing.status?.privacyStatus || "",
+    url: `https://www.youtube.com/watch?v=${cleanId}`,
+  };
+}

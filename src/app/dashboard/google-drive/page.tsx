@@ -12,11 +12,13 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Table2,
   Unlink,
   Webhook,
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
+import { DriveFolderExplorer } from "@/components/DriveFolderExplorer";
 import {
   Badge,
   Button,
@@ -51,6 +53,8 @@ interface DriveStatusResponse {
     aiFolderUrl: string;
     automationFolderUrl: string;
     channelsFolderUrl: string;
+    commandsSheetId: string;
+    commandsSheetUrl: string;
     lastSyncedAt: string | null;
     webhookActive: boolean;
     webhookExpiration: string | null;
@@ -73,6 +77,7 @@ function GoogleDriveDashboardInner() {
   const [syncing, setSyncing] = useState(false);
   const [updatingTemplates, setUpdatingTemplates] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
   const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const loadStatus = useCallback(async () => {
@@ -116,6 +121,7 @@ function GoogleDriveDashboardInner() {
         return;
       }
       setNotice({ type: "success", text: json.message || "Google Drive synced cleanly." });
+      setExplorerRefreshKey((k) => k + 1);
       await loadStatus();
     } catch {
       setNotice({ type: "error", text: "Network error during Google Drive sync." });
@@ -138,6 +144,7 @@ function GoogleDriveDashboardInner() {
         type: "success",
         text: json.message || "AI templates updated in AgentApp/ai/.",
       });
+      setExplorerRefreshKey((k) => k + 1);
     } catch {
       setNotice({ type: "error", text: "Network error while updating AI templates." });
     } finally {
@@ -386,6 +393,18 @@ function GoogleDriveDashboardInner() {
                       <span>channels/</span>
                     </a>
                   ) : null}
+                  {conn.commandsSheetUrl ? (
+                    <a
+                      href={conn.commandsSheetUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50/70 px-2 py-0.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100/70 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
+                    >
+                      <Table2 className="h-3 w-3" />
+                      <span>AgentApp_Commands Sheet</span>
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </a>
+                  ) : null}
                 </div>
                 {conn.lastError ? (
                   <p className="text-[11px] text-amber-600 dark:text-amber-400">{conn.lastError}</p>
@@ -393,6 +412,12 @@ function GoogleDriveDashboardInner() {
               </CardContent>
             </Card>
           </div>
+
+          {/* Interactive Folder Explorer (Browse, View, Copy Prompt/Link, Protected Deletion) */}
+          <DriveFolderExplorer
+            refreshSignal={explorerRefreshKey}
+            onItemDeleted={() => void loadStatus()}
+          />
 
           {/* Dynamic Per-Channel Folders */}
           <Card>

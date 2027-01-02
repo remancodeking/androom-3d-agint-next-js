@@ -29,6 +29,7 @@ export interface IGoogleDriveConnection extends Document {
   // Core file IDs
   stateFileId: string;
   commandsFileId: string;
+  commandsSheetId: string;
   logsFileId: string;
   geminiPromptFileId: string;
   antigravityPromptFileId: string;
@@ -96,6 +97,7 @@ const GoogleDriveConnectionSchema = new Schema<IGoogleDriveConnection>(
 
     stateFileId: { type: String, default: "" },
     commandsFileId: { type: String, default: "" },
+    commandsSheetId: { type: String, default: "" },
     logsFileId: { type: String, default: "" },
     geminiPromptFileId: { type: String, default: "" },
     antigravityPromptFileId: { type: String, default: "" },
