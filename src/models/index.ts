@@ -59,3 +59,8 @@ export {
 } from "./ChannelSubscription";
 export { GscProperty, type IGscProperty } from "./GscProperty";
 export { GscConnection, type IGscConnection } from "./GscConnection";
+export {
+  GoogleDriveConnection,
+  type IDriveChannelFolderMapping,
+  type IGoogleDriveConnection,
+} from "./GoogleDriveConnection";

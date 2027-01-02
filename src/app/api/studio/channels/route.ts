@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
+import { syncUserDriveChannelsIfConnected } from "@/lib/google-drive";
 import {
   ensureMultiChannelIndexes,
   generateUniqueR2Folder,
@@ -123,6 +124,9 @@ export async function POST(request: NextRequest) {
     bannerR2Key: "",
     isDefault: existingUserChannels === 0,
   });
+
+  // Auto-create AgentApp/channels/<slug>/pending & completed in Google Drive if connected
+  void syncUserDriveChannelsIfConnected(user._id.toString());
 
   return NextResponse.json(
     {

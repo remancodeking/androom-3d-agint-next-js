@@ -3,6 +3,7 @@ import { buildAppUrl, getAppUrl, isSecureOrigin } from "@/lib/app-url";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { encryptSecret } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
+import { syncUserDriveChannelsIfConnected } from "@/lib/google-drive";
 import {
   exchangeFacebookCode,
   FACEBOOK_OAUTH_STATE_COOKIE,
@@ -89,6 +90,8 @@ export async function GET(request: NextRequest) {
         { upsert: true, new: true },
       );
     }
+
+    void syncUserDriveChannelsIfConnected(session.sub);
 
     return redirectWith({ connected: "1", count: String(pages.length) });
   } catch (error) {

@@ -1,9 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { GET as handleGscOAuthCallback } from "@/app/api/admin/search-console/oauth/callback/route";
+import { GET as handleGoogleDriveCallback } from "@/app/api/auth/google-drive/callback/route";
 import { buildAppUrl, getAppUrl, isSecureOrigin } from "@/lib/app-url";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { encryptSecret } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
+import { syncUserDriveChannelsIfConnected } from "@/lib/google-drive";
 import {
   exchangeYouTubeCode,
   fetchMyYouTubeChannel,
@@ -30,6 +32,9 @@ export async function GET(request: NextRequest) {
   // route directly into the admin GSC callback handler using the exact same whitelisted redirect URI.
   if (state && state.startsWith("gsc:")) {
     return handleGscOAuthCallback(request);
+  }
+  if (state && state.startsWith("drive:")) {
+    return handleGoogleDriveCallback(request);
   }
 
   const origin = getAppUrl(request);
@@ -142,6 +147,8 @@ export async function GET(request: NextRequest) {
       },
       { upsert: true, new: true },
     );
+
+    void syncUserDriveChannelsIfConnected(session.sub);
 
     return redirectWith({ connected: "1", channelId: saved._id.toString() }, saved._id.toString());
   } catch (error) {
