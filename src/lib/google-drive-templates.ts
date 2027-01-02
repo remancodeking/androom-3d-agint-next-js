@@ -19,6 +19,9 @@ export type DriveVideoStatus =
 export interface DriveStateVideo {
   id: string;
   title: string;
+  description?: string;
+  tags?: string[];
+  seoMissing?: string[];
   platform: "vidbrix" | "youtube" | "facebook" | "tiktok";
   channel: string;
   channelId: string;
@@ -27,6 +30,11 @@ export interface DriveStateVideo {
   uploadedAt: string | null;
   createdAt: string;
   externalUrl: string;
+  adminApprovalStatus?: "pending" | "approved" | "rejected";
+  indexingStatus?: "pending_approval" | "approved" | "submitted" | "indexed" | "failed";
+  sitemapStatus?: "included" | "pending" | "excluded";
+  lastIndexedAt?: string | null;
+  lastGscError?: string | null;
 }
 
 export interface DriveStateFile {
@@ -39,6 +47,18 @@ export interface DriveStateFile {
     vidbrixPublished: number;
     youtubePublished: number;
     facebookPublished: number;
+    pendingAdminApproval: number;
+    pendingIndexingApproval: number;
+    approvedForIndexing: number;
+    submittedToGsc: number;
+  };
+  gsc: {
+    configured: boolean;
+    sitemapUrl: string;
+    pendingAdminApproval: number;
+    pendingIndexingApproval: number;
+    approvedForIndexing: number;
+    submittedToGsc: number;
   };
   channels: DriveStateChannel[];
   videos: DriveStateVideo[];
@@ -50,9 +70,14 @@ export type DriveCommandAction =
   | "unpublish"
   | "private"
   | "update_title"
+  | "update_description"
   | "update_metadata"
   | "push"
-  | "search_video";
+  | "search_video"
+  | "approve_video"
+  | "approve_indexing"
+  | "submit_sitemap"
+  | "batch_approve_indexing";
 
 export interface PublicVideoJsonPayload {
   videoId: string;
@@ -106,6 +131,18 @@ export const COMMANDS_SHEET_HEADERS = [
   "error",
 ] as const;
 
+export interface DriveBatchMetadataItem {
+  videoId: string;
+  platform?: "vidbrix" | "youtube" | "facebook";
+  channel?: string;
+  title?: string;
+  description?: string;
+  tags?: string[];
+  metaTitle?: string;
+  metaDescription?: string;
+  slug?: string;
+}
+
 export interface DriveCommandItem {
   id: string;
   action: DriveCommandAction;
@@ -117,6 +154,10 @@ export interface DriveCommandItem {
   title?: string;
   description?: string;
   tags?: string[];
+  metaTitle?: string;
+  metaDescription?: string;
+  slug?: string;
+  batchMetadata?: DriveBatchMetadataItem[];
   payloadPath?: string;
   status: "pending" | "processing" | "done" | "failed";
   createdAt: string;
@@ -141,8 +182,10 @@ export interface DriveLogEntry {
   platform: string;
   videoId: string;
   title: string;
-  status: "success" | "failed";
+  status: "success" | "failed" | "done" | "processing" | "pending";
   note: string;
+  result?: string;
+  error?: string;
 }
 
 export interface DriveLogsFile {
@@ -200,11 +243,11 @@ Exact Columns (Row 1 — NEVER modify Row 1):
 \`id | action | videoId | platform | channel | payload | status | createdAt | executedAt | result | error\`
 
 - \`id\`: Unique ID, e.g. \`cmd_20270102_001\` (prevents duplicate execution)
-- \`action\`: One of \`search_video\`, \`publish\`, \`publish_public_video\`, \`unpublish\`, \`private\`, \`update_title\`, \`update_metadata\`, \`push\`
+- \`action\`: One of \`search_video\`, \`publish\`, \`publish_public_video\`, \`unpublish\`, \`private\`, \`update_title\`, \`update_description\`, \`update_metadata\`, \`push\`, \`approve_video\`, \`approve_indexing\`, \`submit_sitemap\`, \`batch_approve_indexing\`
 - \`videoId\`: Single video ID (e.g. \`yR2Q7EQzT2g\` or Mongo ID) OR comma-separated IDs for batch actions (e.g. \`id1, id2\`)
-- \`platform\`: \`vidbrix\`, \`youtube\`, \`facebook\`, or \`all\` (for \`search_video\`)
+- \`platform\`: \`vidbrix\`, \`youtube\`, \`facebook\`, or \`all\` (for \`search_video\` / multi-platform publish)
 - \`channel\`: Exact channel name from \`state.json\` (e.g. \`Reman Khan\`, \`Androon 3D\`, \`Cutaway Engineering\`)
-- \`payload\`: Short action input (keyword, new title, small JSON metadata, OR \`public_videos/<videoId>.json\`)
+- \`payload\`: Short action input (keyword, new title, new description, JSON metadata object or batch JSON array, OR \`public_videos/<videoId>.json\`)
 - \`status\`: ALWAYS set to \`pending\`
 - \`createdAt\`: ISO-8601 UTC timestamp (e.g. \`2027-01-02T09:00:00Z\`)
 - \`executedAt\`, \`result\`, \`error\`: LEAVE BLANK — the Vidbrix backend sets \`status = processing\`, executes the action, and writes back ONLY \`status\` (\`done\` or \`failed\`), \`executedAt\`, \`result\`, and \`error\`.
@@ -214,11 +257,20 @@ Exact Columns (Row 1 — NEVER modify Row 1):
    - \`action\`: \`search_video\` | \`videoId\`: *(blank)* | \`platform\`: \`all\` | \`payload\`: \`painkiller\` | \`status\`: \`pending\`
 2. **Make a YouTube video Private:**
    - \`action\`: \`private\` | \`videoId\`: \`p8t7auq-gdI\` | \`platform\`: \`youtube\` | \`channel\`: \`Androon 3D\` | \`payload\`: *(blank)* | \`status\`: \`pending\`
-3. **Update ONLY a video's title:**
-   - \`action\`: \`update_title\` | \`videoId\`: \`p8t7auq-gdI\` | \`platform\`: \`youtube\` | \`channel\`: \`Androon 3D\` | \`payload\`: \`Exact New Video Title\` | \`status\`: \`pending\`
-4. **Update ONLY specific metadata fields (omitted fields stay untouched):**
-   - \`action\`: \`update_metadata\` | \`videoId\`: \`p8t7auq-gdI\` | \`platform\`: \`youtube\` | \`channel\`: \`Androon 3D\` | \`payload\`: \`{"title":"New Title","tags":["tag1","tag2"]}\` | \`status\`: \`pending\`
-5. **Batch publish / unpublish multiple videos:**
+3. **Update ONLY a video's title (Facebook, YouTube, or Vidbrix):**
+   - \`action\`: \`update_title\` | \`videoId\`: \`123456789\` | \`platform\`: \`facebook\` | \`channel\`: \`Androon 3D\` | \`payload\`: \`Exact New SEO Title\` | \`status\`: \`pending\`
+4. **Update ONLY a video's description/caption:**
+   - \`action\`: \`update_description\` | \`videoId\`: \`123456789\` | \`platform\`: \`facebook\` | \`channel\`: \`Androon 3D\` | \`payload\`: \`Updated SEO description text...\` | \`status\`: \`pending\`
+5. **Update ONLY specific metadata fields (single or batch JSON array):**
+   - Single: \`action\`: \`update_metadata\` | \`videoId\`: \`p8t7auq-gdI\` | \`platform\`: \`youtube\` | \`payload\`: \`{"title":"New Title","description":"...","tags":["tag1","tag2"]}\`
+   - Batch SEO: \`action\`: \`update_metadata\` | \`platform\`: \`facebook\` | \`payload\`: \`[{"videoId":"id1","title":"Title 1","description":"Desc 1"},{"videoId":"id2","title":"Title 2"}]\`
+6. **Admin Approval & Google Search Console (GSC) Indexing:**
+   - Inspect \`adminApprovalStatus\`, \`indexingStatus\`, \`sitemapStatus\`, \`seoMissing\`, and \`gsc\` summary in \`state.json\`.
+   - \`approve_video\`: Approve a pending Vidbrix video in the admin approval queue.
+   - \`approve_indexing\`: Approve a video URL for GSC sitemap/indexing and trigger GSC sitemap submission.
+   - \`batch_approve_indexing\`: Approve multiple comma-separated \`videoId\` values at once for GSC indexing.
+   - \`submit_sitemap\`: Regenerate and submit \`sitemap.xml\` to Google Search Console.
+7. **Batch publish / unpublish multiple videos:**
    - \`action\`: \`publish\` | \`videoId\`: \`id_1, id_2\` | \`platform\`: \`vidbrix\` | \`channel\`: \`Reman Khan\` | \`payload\`: *(blank)* | \`status\`: \`pending\`
 
 ====================================================================
@@ -281,7 +333,8 @@ Required fields: \`videoId\`, \`title\`, \`slug\`, \`metaDescription\`, \`articl
 6. STRICT SAFETY, CONFIRMATION & NO-CLOBBERING RULES
 ====================================================================
 - **NEVER overwrite, clear, or reorder existing rows** in \`AgentApp_Commands\`, and NEVER rewrite \`state.json\` or \`logs.json\`.
-- **Always confirm with the user FIRST** before appending any visibility or publishing command (\`private\`, \`unpublish\`, \`publish\`, \`publish_public_video\`, \`push\`). Show the exact video title, \`videoId\`, \`platform\`, and \`channel\`.
+- **Always confirm with the user FIRST** before appending any visibility, publishing, or indexing approval command (\`private\`, \`unpublish\`, \`publish\`, \`publish_public_video\`, \`push\`, \`approve_video\`, \`approve_indexing\`, \`batch_approve_indexing\`, \`submit_sitemap\`). Show the exact video title, \`videoId\`, \`platform\`, and \`channel\`.
+- When auditing SEO across Facebook, YouTube, and Vidbrix, inspect \`description\`, \`tags\`, and \`seoMissing\` inside \`state.json\`, present proposed improvements to the user, and use \`update_title\`, \`update_description\`, or batch \`update_metadata\` ONLY after user approval.
 - Use \`search_video\` first whenever a requested video is not immediately obvious in \`state.json\`.
 - **NEVER** store API keys, passwords, or OAuth tokens in any Google Drive file or Google Sheet.
 - **NEVER** delete or overwrite files inside \`AgentApp/channels/*/completed/\` or \`AgentApp/public_videos/published/\`.
@@ -314,10 +367,12 @@ You are the automated 3D video production, rendering, and publishing engine runn
    - Verify camera angles, lighting, text readability, and safe margins in Remotion Studio before final MP4 render.
 4. **Upload Media to ${SITE_CONFIG.name} (Cloudflare R2):**
    - Upload the final MP4 and thumbnail via the ${SITE_CONFIG.name} API using local \`.api\` / \`.env\` credentials (**NEVER write API keys or secrets into Google Drive**).
-5. **Publish with Full SEO Article on ${SITE_CONFIG.domain}:**
+5. **Publish with Full SEO Article on ${SITE_CONFIG.domain} & Cross-Platform Publishing:**
    - Either publish directly via \`POST /api/v1/public-videos\` OR create \`AgentApp/public_videos/<videoId>.json\` (following \`public_video_template.json\`) and append a short \`pending\` row to \`AgentApp/automation/AgentApp_Commands\` with \`payload = "public_videos/<videoId>.json"\`.
    - **NEVER paste long HTML articles into Google Sheet cells.**
-   - Note: Newly published Vidbrix videos automatically enter \`sitemapStatus: "pending_approval"\` until approved in the Admin Dashboard.
+   - \`AgentApp_Commands\` executes **live** publishing across \`vidbrix\`, \`youtube\`, \`facebook\`, and \`all\`, and supports cross-platform IDs (Media Library ID, YouTube ID, Facebook ID).
+   - Newly published Vidbrix videos automatically enter \`adminApprovalStatus: "pending"\` and \`indexingStatus: "pending_approval"\` until approved via Admin Dashboard or admin commands (\`approve_video\`, \`approve_indexing\`, \`batch_approve_indexing\`, \`submit_sitemap\`).
+   - All command executions, live URLs, and errors are logged to \`AgentApp/automation/logs.json\` and visible in **Dashboard -> Google Drive -> Logs (Newest First)**.
 6. **Archive Finished Prompt (MOVE — NEVER DELETE):**
    - Move the completed \`.txt\` prompt file from \`AgentApp/channels/<channel-slug>/pending/\` into \`AgentApp/channels/<channel-slug>/completed/\`.
    - Append a clean completion footer to the moved file:
@@ -335,7 +390,7 @@ You are the automated 3D video production, rendering, and publishing engine runn
 `;
 
 export const DEFAULT_TEMPLATES_JSON = {
-  version: "1.3.0",
+  version: "1.4.0",
   brand: SITE_CONFIG.name,
   domain: SITE_CONFIG.domain,
   commandQueue: {
@@ -357,10 +412,25 @@ export const DEFAULT_TEMPLATES_JSON = {
     "unpublish",
     "private",
     "update_title",
+    "update_description",
     "update_metadata",
     "push",
     "search_video",
+    "approve_video",
+    "approve_indexing",
+    "submit_sitemap",
+    "batch_approve_indexing",
   ],
+  stateFields: {
+    seoAudit: ["title", "description", "tags", "seoMissing"],
+    gscApproval: [
+      "adminApprovalStatus",
+      "indexingStatus",
+      "sitemapStatus",
+      "lastIndexedAt",
+      "lastGscError",
+    ],
+  },
   rules: {
     appendOnlySheet:
       "To execute any action, append a new row with status='pending' to the 'commands' tab of AgentApp/automation/AgentApp_Commands. NEVER overwrite existing rows, state.json, or logs.json.",

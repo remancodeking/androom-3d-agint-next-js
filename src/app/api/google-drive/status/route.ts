@@ -5,6 +5,7 @@ import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import {
   collectUserChannelsForDrive,
   getDriveOAuthConfig,
+  hasFullDriveAccessScope,
   maybeRenewDriveWebhook,
 } from "@/lib/google-drive";
 import { GoogleDriveConnection } from "@/models";
@@ -83,6 +84,7 @@ export async function GET(request: NextRequest) {
       commandsSheetUrl: conn.commandsSheetId
         ? `https://docs.google.com/spreadsheets/d/${conn.commandsSheetId}/edit`
         : "",
+      hasFullDriveScope: hasFullDriveAccessScope(conn.scope),
       lastSyncedAt: conn.lastSyncedAt ? new Date(conn.lastSyncedAt).toISOString() : null,
       webhookActive,
       webhookExpiration: conn.webhookExpiration

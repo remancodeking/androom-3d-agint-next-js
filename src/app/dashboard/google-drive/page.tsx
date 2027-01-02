@@ -10,6 +10,7 @@ import {
   HardDrive,
   Loader2,
   RefreshCw,
+  ScrollText,
   ShieldCheck,
   Sparkles,
   Table2,
@@ -19,6 +20,7 @@ import {
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { DriveFolderExplorer } from "@/components/DriveFolderExplorer";
+import { DriveLogsPanel } from "@/components/DriveLogsPanel";
 import {
   Badge,
   Button,
@@ -56,6 +58,7 @@ interface DriveStatusResponse {
     publicVideosFolderUrl?: string;
     commandsSheetId: string;
     commandsSheetUrl: string;
+    hasFullDriveScope?: boolean;
     lastSyncedAt: string | null;
     webhookActive: boolean;
     webhookExpiration: string | null;
@@ -79,6 +82,7 @@ function GoogleDriveDashboardInner() {
   const [updatingTemplates, setUpdatingTemplates] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
+  const [activeTab, setActiveTab] = useState<"workspace" | "logs">("workspace");
   const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const loadStatus = useCallback(async () => {
@@ -270,6 +274,26 @@ function GoogleDriveDashboardInner() {
         </div>
       ) : null}
 
+      {status?.connected && conn && conn.hasFullDriveScope === false ? (
+        <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <div className="leading-relaxed">
+              <strong className="font-semibold">Limited Google Drive permission active (<code>drive.file</code>).</strong>{" "}
+              Files created by you or AI inside <code>AgentApp/public_videos/</code> and{" "}
+              <code>AgentApp/channels/*/pending/</code> cannot be read until you reconnect with full
+              Drive access.
+            </div>
+          </div>
+          <a href="/api/auth/google-drive/connect" className="shrink-0">
+            <Button size="sm" variant="secondary">
+              <HardDrive className="h-3.5 w-3.5" />
+              <span>Reconnect Google Drive (Full Access)</span>
+            </Button>
+          </a>
+        </div>
+      ) : null}
+
       {loading ? (
         <Card>
           <CardContent className="flex items-center justify-center gap-2 py-14 text-xs text-zinc-500">
@@ -425,13 +449,45 @@ function GoogleDriveDashboardInner() {
             </Card>
           </div>
 
-          {/* Interactive Folder Explorer (Browse, View, Copy Prompt/Link, Protected Deletion) */}
-          <DriveFolderExplorer
-            refreshSignal={explorerRefreshKey}
-            onItemDeleted={() => void loadStatus()}
-          />
+          {/* Section Tabs: Workspace vs Logs */}
+          <div className="flex items-center gap-1 border-b border-zinc-200 dark:border-zinc-800">
+            <button
+              type="button"
+              onClick={() => setActiveTab("workspace")}
+              className={`inline-flex items-center gap-1.5 border-b-2 px-3.5 py-2 text-xs font-semibold transition ${
+                activeTab === "workspace"
+                  ? "border-zinc-900 text-zinc-950 dark:border-zinc-100 dark:text-zinc-50"
+                  : "border-transparent text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+              }`}
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              <span>Workspace &amp; Folders</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("logs")}
+              className={`inline-flex items-center gap-1.5 border-b-2 px-3.5 py-2 text-xs font-semibold transition ${
+                activeTab === "logs"
+                  ? "border-zinc-900 text-zinc-950 dark:border-zinc-100 dark:text-zinc-50"
+                  : "border-transparent text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+              }`}
+            >
+              <ScrollText className="h-3.5 w-3.5" />
+              <span>Logs (Newest First)</span>
+            </button>
+          </div>
 
-          {/* Dynamic Per-Channel Folders */}
+          {activeTab === "logs" ? (
+            <DriveLogsPanel refreshSignal={explorerRefreshKey} />
+          ) : (
+            <>
+              {/* Interactive Folder Explorer (Browse, View, Copy Prompt/Link, Protected Deletion) */}
+              <DriveFolderExplorer
+                refreshSignal={explorerRefreshKey}
+                onItemDeleted={() => void loadStatus()}
+              />
+
+              {/* Dynamic Per-Channel Folders */}
           <Card>
             <CardHeader>
               <CardTitle>Dynamic Per-Channel Prompt Folders (`AgentApp/channels/`)</CardTitle>
@@ -509,6 +565,8 @@ function GoogleDriveDashboardInner() {
               )}
             </CardContent>
           </Card>
+            </>
+          )}
         </>
       )}
     </div>

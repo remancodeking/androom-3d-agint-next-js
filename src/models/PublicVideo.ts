@@ -4,6 +4,12 @@ export type PublicVideoStatus = "draft" | "published" | "unlisted";
 export type PublicVideoType = "video" | "short";
 export type PublicAspectRatio = "16:9" | "9:16" | "1:1";
 export type SitemapStatus = "pending_approval" | "approved" | "rejected";
+export type IndexingStatus =
+  | "pending_approval"
+  | "approved"
+  | "submitted"
+  | "indexed"
+  | "failed";
 
 export interface IPublicVideoFaq {
   question: string;
@@ -41,6 +47,9 @@ export interface IPublicVideo extends Document {
   sitemapReviewedAt: Date | null;
   sitemapReviewedBy: Types.ObjectId | null;
   sitemapAdminNote: string;
+  indexingStatus: IndexingStatus;
+  lastIndexedAt: Date | null;
+  lastGscError: string;
   viewsCount: number;
   likesCount: number;
   commentsCount: number;
@@ -130,6 +139,14 @@ const PublicVideoSchema = new Schema<IPublicVideo>(
     sitemapReviewedAt: { type: Date, default: null },
     sitemapReviewedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
     sitemapAdminNote: { type: String, default: "", trim: true, maxlength: 600 },
+    indexingStatus: {
+      type: String,
+      enum: ["pending_approval", "approved", "submitted", "indexed", "failed"],
+      default: "pending_approval",
+      index: true,
+    },
+    lastIndexedAt: { type: Date, default: null },
+    lastGscError: { type: String, default: "", trim: true, maxlength: 1000 },
     viewsCount: { type: Number, default: 0, min: 0 },
     likesCount: { type: Number, default: 0, min: 0 },
     commentsCount: { type: Number, default: 0, min: 0 },
