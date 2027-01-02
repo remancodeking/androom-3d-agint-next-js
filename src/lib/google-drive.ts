@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
+import { SITE_CONFIG } from "@/config/siteConfig";
 import { getAppUrl } from "@/lib/app-url";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
+import { fetchFacebookPageVideos } from "@/lib/facebook";
 import {
   ANTIGRAVITY_PROMPT_TXT,
   buildInitialCommandsFile,
@@ -16,16 +18,19 @@ import {
   type DriveStateChannel,
   type DriveStateFile,
   type DriveStateVideo,
+  type DriveVideoStatus,
 } from "@/lib/google-drive-templates";
 import { hasMeaningfulArticleContent, sanitizeArticleHtml } from "@/lib/html-sanitizer";
 import { slugify } from "@/lib/public-platform";
-import { getYouTubeOAuthConfig } from "@/lib/youtube";
+import { ensureFreshChannelToken } from "@/lib/token-queue";
+import { fetchMyYouTubeChannel, fetchMyYouTubeVideos, getYouTubeOAuthConfig } from "@/lib/youtube";
 import {
   ActivityLog,
   CreatorProfile,
   GoogleDriveConnection,
   PlatformAccount,
   PublicVideo,
+  User,
   VideoAsset,
   type IDriveChannelFolderMapping,
   type IGoogleDriveConnection,
@@ -48,6 +53,7 @@ const SAFE_COMMAND_ACTIONS = new Set<DriveCommandAction>([
   "update_title",
   "update_metadata",
   "push",
+  "search_video",
 ]);
 
 const MAX_LOGS_ENTRIES = 200;
@@ -455,47 +461,94 @@ export async function syncUserChannelFolders(
 }
 
 // ---------------------------------------------------------------------------
-// Compact `state.json` Builder (Fast for 500–1,000+ videos, ZERO secrets)
+// Full Multi-Platform Compact `state.json` Builder (Vidbrix + YouTube + Facebook + Media Library)
 // ---------------------------------------------------------------------------
 
-export async function buildCompactDriveState(userId: string): Promise<DriveStateFile> {
-  const [channels, mediaAssets, publicVideos] = await Promise.all([
+export async function buildCompactDriveState(
+  userId: string,
+  previousState?: DriveStateFile | null,
+): Promise<DriveStateFile> {
+  const dbUser = await User.findById(userId).select("role").lean();
+  const isAdmin = dbUser?.role === "admin";
+  const assetOwnerFilter = isAdmin
+    ? { $or: [{ userId }, { userId: null }, { userId: { $exists: false } }] }
+    : { userId };
+
+  const [channels, mediaAssets, publicVideos, connectedAccounts] = await Promise.all([
     collectUserChannelsForDrive(userId),
-    VideoAsset.find({ userId })
-      .select("_id title folder status channelId platformStatus createdAt")
+    VideoAsset.find(assetOwnerFilter)
+      .select("_id title folder status channelId platformStatus createdAt updatedAt")
       .sort({ createdAt: -1 })
       .limit(1000)
       .lean(),
     PublicVideo.find({ userId })
-      .select("_id title profileId status isPublic createdAt")
+      .select("_id slug title videoType profileId status isPublic createdAt updatedAt")
       .sort({ createdAt: -1 })
       .limit(1000)
       .lean(),
+    PlatformAccount.find({ userId, connected: true })
+      .select("+accessToken +refreshToken")
+      .sort({ isDefault: -1, updatedAt: -1 }),
   ]);
 
   const channelNameById = new Map(channels.map((c) => [c.id, c.name]));
-
-  let youtubePublished = 0;
-  let facebookPublished = 0;
-  let pendingTotal = 0;
   const videos: DriveStateVideo[] = [];
+  const seenKey = new Set<string>();
 
+  const pushUnique = (item: DriveStateVideo) => {
+    const key = `${item.platform}:${item.source}:${item.id}`;
+    if (seenKey.has(key)) return;
+    seenKey.add(key);
+    videos.push(item);
+  };
+
+  // 1. ALL Vidbrix Public Videos (published, draft, unlisted -> unpublished)
+  for (const pv of publicVideos) {
+    const status: DriveVideoStatus =
+      pv.status === "published"
+        ? "published"
+        : pv.status === "unlisted"
+          ? "unpublished"
+          : "draft";
+    const createdIso = pv.createdAt ? new Date(pv.createdAt).toISOString() : new Date().toISOString();
+    const watchPath = pv.videoType === "short" ? "shorts" : "watch";
+    const profileIdStr = pv.profileId ? pv.profileId.toString() : "";
+
+    pushUnique({
+      id: pv._id.toString(),
+      title: pv.title,
+      platform: "vidbrix",
+      channel: channelNameById.get(profileIdStr) || "",
+      channelId: profileIdStr,
+      status,
+      source: "public_video",
+      uploadedAt: pv.status === "published" ? createdIso : null,
+      createdAt: createdIso,
+      externalUrl: `${SITE_CONFIG.siteUrl}/${watchPath}/${pv.slug}`,
+    });
+  }
+
+  // 2. ALL Media Library Assets (pending, draft, scheduled, published, failed)
   for (const a of mediaAssets) {
-    const ytStatus = a.platformStatus?.youtube?.status || "not_uploaded";
-    const fbStatus = a.platformStatus?.facebook?.status || "not_uploaded";
-    const ttStatus = a.platformStatus?.tiktok?.status || "not_uploaded";
-
-    if (ytStatus === "uploaded") youtubePublished += 1;
-    if (fbStatus === "uploaded") facebookPublished += 1;
+    const yt = a.platformStatus?.youtube;
+    const fb = a.platformStatus?.facebook;
+    const tt = a.platformStatus?.tiktok;
+    const ytStatus = yt?.status || "not_uploaded";
+    const fbStatus = fb?.status || "not_uploaded";
+    const ttStatus = tt?.status || "not_uploaded";
 
     const isPublished = ytStatus === "uploaded" || fbStatus === "uploaded" || ttStatus === "uploaded";
     const isScheduled = ytStatus === "scheduled" || fbStatus === "scheduled";
-    const compactStatus: DriveStateVideo["status"] = isPublished
+    const isFailed = ytStatus === "failed" || fbStatus === "failed" || ttStatus === "failed";
+    const status: DriveVideoStatus = isPublished
       ? "published"
       : isScheduled
         ? "scheduled"
-        : "pending";
-    if (compactStatus === "pending") pendingTotal += 1;
+        : isFailed
+          ? "failed"
+          : a.status === "draft"
+            ? "draft"
+            : "pending";
 
     const platform: DriveStateVideo["platform"] =
       a.folder === "facebook"
@@ -503,39 +556,137 @@ export async function buildCompactDriveState(userId: string): Promise<DriveState
         : a.folder === "tiktok"
           ? "tiktok"
           : "youtube";
+    const chId = a.channelId ? a.channelId.toString() : "";
+    const createdIso = a.createdAt ? new Date(a.createdAt).toISOString() : new Date().toISOString();
+    const uploadedIso =
+      (yt?.lastUpdatedAt && ytStatus === "uploaded" && new Date(yt.lastUpdatedAt).toISOString()) ||
+      (fb?.lastUpdatedAt && fbStatus === "uploaded" && new Date(fb.lastUpdatedAt).toISOString()) ||
+      null;
 
-    videos.push({
+    pushUnique({
       id: a._id.toString(),
       title: a.title,
       platform,
-      channel: (a.channelId && channelNameById.get(a.channelId.toString())) || "",
-      status: compactStatus,
+      channel: channelNameById.get(chId) || "",
+      channelId: chId,
+      status,
       source: "media_library",
-      createdAt: a.createdAt ? new Date(a.createdAt).toISOString() : new Date().toISOString(),
+      uploadedAt: uploadedIso,
+      createdAt: createdIso,
+      externalUrl: yt?.url || "",
     });
   }
 
-  for (const pv of publicVideos) {
-    const compactStatus: DriveStateVideo["status"] =
-      pv.status === "published" ? "published" : "pending";
-    if (compactStatus === "pending") pendingTotal += 1;
-
-    videos.push({
-      id: pv._id.toString(),
-      title: pv.title,
-      platform: "vidbrix",
-      channel: (pv.profileId && channelNameById.get(pv.profileId.toString())) || "",
-      status: compactStatus,
-      source: "public_video",
-      createdAt: pv.createdAt ? new Date(pv.createdAt).toISOString() : new Date().toISOString(),
-    });
+  // 3. Live YouTube Videos across ALL connected YouTube channels owned by this user
+  const ytAccounts = connectedAccounts.filter((acc) => acc.platform === "youtube");
+  for (const ytDoc of ytAccounts) {
+    const chMongoId = ytDoc._id.toString();
+    try {
+      const tokenRes = await ensureFreshChannelToken(ytDoc);
+      if (!tokenRes.ok) throw new Error(tokenRes.error);
+      let uploadsPlaylistId = ytDoc.uploadsPlaylistId || "";
+      if (!uploadsPlaylistId) {
+        const ch = await fetchMyYouTubeChannel(tokenRes.accessToken);
+        uploadsPlaylistId = ch?.uploadsPlaylistId || "";
+      }
+      const ytVideos = await fetchMyYouTubeVideos(tokenRes.accessToken, uploadsPlaylistId);
+      for (const v of ytVideos) {
+        const isFutureSchedule =
+          Boolean(v.publishAt) && new Date(v.publishAt!).getTime() > Date.now();
+        const status: DriveVideoStatus = isFutureSchedule
+          ? "scheduled"
+          : v.privacyStatus === "public"
+            ? "published"
+            : "unpublished";
+        pushUnique({
+          id: v.id,
+          title: v.title,
+          platform: "youtube",
+          channel: ytDoc.accountName || ytDoc.handle,
+          channelId: chMongoId,
+          status,
+          source: "youtube",
+          uploadedAt: v.publishedAt || null,
+          createdAt: v.publishedAt || new Date().toISOString(),
+          externalUrl: v.url || `https://www.youtube.com/watch?v=${v.id}`,
+        });
+      }
+    } catch {
+      // Preserve previously cached YouTube videos for this channel so transient API errors never wipe them
+      const cached = (previousState?.videos || []).filter(
+        (v) => v.source === "youtube" && (v.channelId === chMongoId || v.channel === ytDoc.accountName),
+      );
+      for (const c of cached) pushUnique(c);
+    }
   }
+
+  // 4. Live Facebook Videos & Reels across ALL connected Facebook Pages owned by this user
+  const fbAccounts = connectedAccounts.filter((acc) => acc.platform === "facebook");
+  for (const fbDoc of fbAccounts) {
+    const chMongoId = fbDoc._id.toString();
+    const pageId = fbDoc.channelId || "";
+    const pageToken = decryptSecret(fbDoc.accessToken || "");
+    if (!pageId || !pageToken) continue;
+
+    try {
+      const fbRes = await fetchFacebookPageVideos(pageId, pageToken, fbDoc.accountName, 100);
+      for (const v of fbRes.videos) {
+        const status: DriveVideoStatus =
+          v.status === "published"
+            ? "published"
+            : v.status === "scheduled"
+              ? "scheduled"
+              : "unpublished";
+        pushUnique({
+          id: v.id,
+          title: v.title,
+          platform: "facebook",
+          channel: fbDoc.accountName || fbDoc.handle,
+          channelId: chMongoId,
+          status,
+          source: "facebook",
+          uploadedAt: v.publishedAt || null,
+          createdAt: v.publishedAt || new Date().toISOString(),
+          externalUrl: v.permalinkUrl || "",
+        });
+      }
+    } catch {
+      const cached = (previousState?.videos || []).filter(
+        (v) => v.source === "facebook" && (v.channelId === chMongoId || v.channel === fbDoc.accountName),
+      );
+      for (const c of cached) pushUnique(c);
+    }
+  }
+
+  // Sort newest first
+  videos.sort(
+    (a, b) =>
+      new Date(b.uploadedAt || b.createdAt).getTime() -
+      new Date(a.uploadedAt || a.createdAt).getTime(),
+  );
+
+  // Accurate multi-platform & status summary counts
+  const vidbrixPublished = videos.filter(
+    (v) => v.platform === "vidbrix" && v.status === "published",
+  ).length;
+  const youtubePublished = videos.filter(
+    (v) => v.platform === "youtube" && v.status === "published",
+  ).length;
+  const facebookPublished = videos.filter(
+    (v) => v.platform === "facebook" && v.status === "published",
+  ).length;
+  const pendingTotal = videos.filter((v) => v.status === "pending").length;
+  const draftTotal = videos.filter((v) => v.status === "draft").length;
+  const unpublishedTotal = videos.filter((v) => v.status === "unpublished").length;
 
   return {
     lastSyncedAt: new Date().toISOString(),
     summary: {
-      mediaTotal: mediaAssets.length + publicVideos.length,
+      mediaTotal: videos.length,
       pendingTotal,
+      draftTotal,
+      unpublishedTotal,
+      vidbrixPublished,
       youtubePublished,
       facebookPublished,
     },
@@ -828,99 +979,193 @@ export async function updateUserDriveAiTemplates(
 }
 
 // ---------------------------------------------------------------------------
-// Safe Command Queue Executor (With Lock, Idempotency & Infinite Loop Guard)
+// Safe Command Queue Executor (With Lock, Idempotency, Batch & Search Support)
 // ---------------------------------------------------------------------------
 
-async function executeSingleSafeCommand(
+async function executeSingleVideoMutation(
   userId: string,
+  isAdmin: boolean,
+  videoId: string,
   cmd: DriveCommandItem,
-): Promise<{ ok: boolean; note: string }> {
-  if (!SAFE_COMMAND_ACTIONS.has(cmd.action)) {
-    return {
-      ok: false,
-      note: `Rejected unsupported or unsafe action "${String(cmd.action)}". Allowed: publish, unpublish, update_title, update_metadata, push.`,
-    };
-  }
-
-  const videoId = String(cmd.videoId || "").trim();
+): Promise<{ ok: boolean; videoId: string; title?: string; source?: string; note: string }> {
   if (!videoId || !/^[a-f\d]{24}$/i.test(videoId)) {
-    return { ok: false, note: `Invalid or missing videoId "${videoId}".` };
+    return { ok: false, videoId, note: `Invalid or missing videoId "${videoId}".` };
   }
 
-  // Try owned PublicVideo first, then owned VideoAsset (strictly scoped to userId)
+  // 1. Try owned PublicVideo first (strictly scoped to userId)
   const pubVideo = await PublicVideo.findOne({ _id: videoId, userId });
   if (pubVideo) {
     if (cmd.action === "publish" || cmd.action === "push") {
-      if (cmd.title?.trim()) pubVideo.title = cmd.title.trim();
-      if (cmd.description?.trim()) {
+      if (typeof cmd.title === "string" && cmd.title.trim()) {
+        pubVideo.title = cmd.title.trim();
+      }
+      if (typeof cmd.description === "string" && cmd.description.trim()) {
         pubVideo.articleContent = sanitizeArticleHtml(cmd.description);
       }
       if (!hasMeaningfulArticleContent(pubVideo.articleContent || "")) {
         return {
           ok: false,
+          videoId,
+          title: pubVideo.title,
+          source: "public_video",
           note: "Cannot publish Vidbrix public video without a companion HTML article.",
         };
       }
       pubVideo.status = "published";
       pubVideo.isPublic = true;
       await pubVideo.save();
-      return { ok: true, note: `Published Vidbrix video "${pubVideo.title}" (/${pubVideo.slug}).` };
+      return {
+        ok: true,
+        videoId,
+        title: pubVideo.title,
+        source: "public_video",
+        note: `Published Vidbrix video "${pubVideo.title}" (/${pubVideo.slug}).`,
+      };
     }
 
     if (cmd.action === "unpublish") {
       pubVideo.status = "draft";
       pubVideo.isPublic = false;
       await pubVideo.save();
-      return { ok: true, note: `Unpublished Vidbrix video "${pubVideo.title}" back to draft.` };
+      return {
+        ok: true,
+        videoId,
+        title: pubVideo.title,
+        source: "public_video",
+        note: `Unpublished Vidbrix video "${pubVideo.title}" back to draft.`,
+      };
     }
 
     if (cmd.action === "update_title") {
-      if (!cmd.title?.trim()) return { ok: false, note: "Missing new title for update_title." };
+      if (typeof cmd.title !== "string" || !cmd.title.trim()) {
+        return {
+          ok: false,
+          videoId,
+          title: pubVideo.title,
+          source: "public_video",
+          note: "Missing new title for update_title.",
+        };
+      }
       pubVideo.title = cmd.title.trim();
       await pubVideo.save();
-      return { ok: true, note: `Updated Vidbrix video title to "${pubVideo.title}".` };
+      return {
+        ok: true,
+        videoId,
+        title: pubVideo.title,
+        source: "public_video",
+        note: `Updated Vidbrix video title to "${pubVideo.title}".`,
+      };
     }
 
     if (cmd.action === "update_metadata") {
-      if (cmd.title?.trim()) pubVideo.title = cmd.title.trim();
-      if (cmd.description?.trim()) {
+      let changed = false;
+      if (typeof cmd.title === "string" && cmd.title.trim()) {
+        pubVideo.title = cmd.title.trim();
+        changed = true;
+      }
+      if (typeof cmd.description === "string" && cmd.description.trim()) {
         pubVideo.articleContent = sanitizeArticleHtml(cmd.description);
+        changed = true;
+      }
+      if (!changed) {
+        return {
+          ok: false,
+          videoId,
+          title: pubVideo.title,
+          source: "public_video",
+          note: "No non-empty metadata fields provided for update_metadata.",
+        };
       }
       await pubVideo.save();
-      return { ok: true, note: `Updated metadata/article for Vidbrix video "${pubVideo.title}".` };
+      return {
+        ok: true,
+        videoId,
+        title: pubVideo.title,
+        source: "public_video",
+        note: `Updated metadata/article for Vidbrix video "${pubVideo.title}".`,
+      };
     }
   }
 
-  const asset = await VideoAsset.findOne({ _id: videoId, userId });
+  // 2. Try owned VideoAsset (admin can also access legacy unassigned VideoAsset docs)
+  const assetFilter = isAdmin
+    ? { _id: videoId, $or: [{ userId }, { userId: null }, { userId: { $exists: false } }] }
+    : { _id: videoId, userId };
+  const asset = await VideoAsset.findOne(assetFilter);
   if (asset) {
     if (cmd.action === "update_title") {
-      if (!cmd.title?.trim()) return { ok: false, note: "Missing new title for update_title." };
+      if (typeof cmd.title !== "string" || !cmd.title.trim()) {
+        return {
+          ok: false,
+          videoId,
+          title: asset.title,
+          source: "media_library",
+          note: "Missing new title for update_title.",
+        };
+      }
       asset.title = cmd.title.trim();
       await asset.save();
-      return { ok: true, note: `Updated Media Library title to "${asset.title}".` };
+      return {
+        ok: true,
+        videoId,
+        title: asset.title,
+        source: "media_library",
+        note: `Updated Media Library title to "${asset.title}".`,
+      };
     }
 
     if (cmd.action === "update_metadata") {
-      if (cmd.title?.trim()) asset.title = cmd.title.trim();
+      let changed = false;
+      if (typeof cmd.title === "string" && cmd.title.trim()) {
+        asset.title = cmd.title.trim();
+        changed = true;
+      }
       if (typeof cmd.description === "string" && cmd.description.trim()) {
         asset.description = cmd.description.trim();
+        changed = true;
       }
       if (Array.isArray(cmd.tags) && cmd.tags.length > 0) {
         asset.tags = cmd.tags.map((t) => String(t).trim()).filter(Boolean);
+        changed = true;
+      }
+      if (!changed) {
+        return {
+          ok: false,
+          videoId,
+          title: asset.title,
+          source: "media_library",
+          note: "No non-empty metadata fields provided for update_metadata.",
+        };
       }
       await asset.save();
-      return { ok: true, note: `Updated Media Library metadata for "${asset.title}".` };
+      return {
+        ok: true,
+        videoId,
+        title: asset.title,
+        source: "media_library",
+        note: `Updated Media Library metadata for "${asset.title}".`,
+      };
     }
 
     if (cmd.action === "unpublish") {
       asset.status = "draft";
       await asset.save();
-      return { ok: true, note: `Marked Media Library asset "${asset.title}" as draft.` };
+      return {
+        ok: true,
+        videoId,
+        title: asset.title,
+        source: "media_library",
+        note: `Marked Media Library asset "${asset.title}" as draft.`,
+      };
     }
 
     if (cmd.action === "publish" || cmd.action === "push") {
-      if (cmd.title?.trim()) asset.title = cmd.title.trim();
-      if (cmd.description?.trim()) asset.description = cmd.description.trim();
+      if (typeof cmd.title === "string" && cmd.title.trim()) {
+        asset.title = cmd.title.trim();
+      }
+      if (typeof cmd.description === "string" && cmd.description.trim()) {
+        asset.description = cmd.description.trim();
+      }
       if (Array.isArray(cmd.tags) && cmd.tags.length > 0) {
         asset.tags = cmd.tags.map((t) => String(t).trim()).filter(Boolean);
       }
@@ -928,6 +1173,9 @@ async function executeSingleSafeCommand(
       await asset.save();
       return {
         ok: true,
+        videoId,
+        title: asset.title,
+        source: "media_library",
         note: `Queued/marked "${asset.title}" ready for ${cmd.platform || "platform"} publishing.`,
       };
     }
@@ -935,7 +1183,167 @@ async function executeSingleSafeCommand(
 
   return {
     ok: false,
+    videoId,
     note: `Video "${videoId}" was not found or does not belong to your account.`,
+  };
+}
+
+export async function executeDriveCommandForUser(
+  userId: string,
+  cmd: DriveCommandItem,
+  stateSnapshot?: DriveStateFile | null,
+): Promise<{ ok: boolean; note: string; result: unknown }> {
+  if (!SAFE_COMMAND_ACTIONS.has(cmd.action)) {
+    return {
+      ok: false,
+      result: null,
+      note: `Rejected unsupported or unsafe action "${String(cmd.action)}". Allowed: publish, unpublish, update_title, update_metadata, push, search_video.`,
+    };
+  }
+
+  const dbUser = await User.findById(userId).select("role").lean();
+  const isAdmin = dbUser?.role === "admin";
+  const assetOwnerFilter = isAdmin
+    ? { $or: [{ userId }, { userId: null }, { userId: { $exists: false } }] }
+    : { userId };
+
+  // Read-only full-database + multi-platform video search
+  if (cmd.action === "search_video") {
+    const rawQuery = String(cmd.query || cmd.title || "").trim();
+    const q = rawQuery.toLowerCase();
+    const platformFilter = String(cmd.platform || "all").trim().toLowerCase();
+    const channelFilter = String(cmd.channel || "").trim().toLowerCase();
+
+    const snapshot = stateSnapshot || (await buildCompactDriveState(userId));
+
+    // Enrich with searchable text (description, articleContent, tags, slug) strictly for this user
+    const [pubExtras, assetExtras] = await Promise.all([
+      PublicVideo.find({ userId }).select("_id slug articleContent").lean(),
+      VideoAsset.find(assetOwnerFilter).select("_id description tags").lean(),
+    ]);
+
+    const extraTextById = new Map<string, string>();
+    for (const pv of pubExtras) {
+      extraTextById.set(
+        pv._id.toString(),
+        `${pv.slug || ""} ${String(pv.articleContent || "").replace(/<[^>]+>/g, " ")}`.toLowerCase(),
+      );
+    }
+    for (const a of assetExtras) {
+      const tagsStr = Array.isArray(a.tags) ? a.tags.join(" ") : "";
+      extraTextById.set(
+        a._id.toString(),
+        `${a.description || ""} ${tagsStr}`.toLowerCase(),
+      );
+    }
+
+    const matches = snapshot.videos
+      .filter((v) => {
+        if (platformFilter && platformFilter !== "all" && v.platform.toLowerCase() !== platformFilter) {
+          return false;
+        }
+        if (
+          channelFilter &&
+          !v.channel.toLowerCase().includes(channelFilter) &&
+          !v.channelId.toLowerCase().includes(channelFilter)
+        ) {
+          return false;
+        }
+        if (!q) return true;
+        const haystack = [
+          v.id,
+          v.title,
+          v.channel,
+          v.platform,
+          v.status,
+          v.source,
+          v.externalUrl,
+          extraTextById.get(v.id) || "",
+        ]
+          .join(" ")
+          .toLowerCase();
+        return haystack.includes(q);
+      })
+      .slice(0, 100)
+      .map((v) => ({
+        id: v.id,
+        title: v.title,
+        platform: v.platform,
+        channel: v.channel,
+        channelId: v.channelId,
+        status: v.status,
+        source: v.source,
+        uploadedAt: v.uploadedAt,
+        createdAt: v.createdAt,
+        externalUrl: v.externalUrl,
+      }));
+
+    return {
+      ok: true,
+      result: matches,
+      note: `Found ${matches.length} matching video(s) for "${rawQuery}" (platform: ${platformFilter || "all"}).`,
+    };
+  }
+
+  // Resolve target IDs: supports both single `videoId` and batch `videoIds: []`
+  const targetIds = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(cmd.videoIds) ? cmd.videoIds : []),
+        ...(cmd.videoId ? [cmd.videoId] : []),
+      ]
+        .map((id) => String(id || "").trim())
+        .filter(Boolean),
+    ),
+  );
+
+  if (targetIds.length === 0) {
+    return {
+      ok: false,
+      result: null,
+      note: `Missing videoId or videoIds for action "${cmd.action}".`,
+    };
+  }
+
+  // Single-video mutation
+  if (targetIds.length === 1) {
+    const res = await executeSingleVideoMutation(userId, isAdmin, targetIds[0], cmd);
+    return {
+      ok: res.ok,
+      result: res,
+      note: res.note,
+    };
+  }
+
+  // Batch mutation (publish / unpublish / push across multiple videoIds)
+  if (cmd.action === "update_title" || cmd.action === "update_metadata") {
+    return {
+      ok: false,
+      result: null,
+      note: `Action "${cmd.action}" only supports a single videoId to prevent accidental bulk overwrites.`,
+    };
+  }
+
+  const itemResults: Array<{ ok: boolean; videoId: string; title?: string; source?: string; note: string }> = [];
+  let succeeded = 0;
+  let failed = 0;
+
+  for (const vid of targetIds) {
+    const res = await executeSingleVideoMutation(userId, isAdmin, vid, cmd);
+    itemResults.push(res);
+    if (res.ok) succeeded += 1;
+    else failed += 1;
+  }
+
+  return {
+    ok: failed === 0 && succeeded > 0,
+    result: {
+      total: targetIds.length,
+      succeeded,
+      failed,
+      items: itemResults,
+    },
+    note: `Batch ${cmd.action}: ${succeeded}/${targetIds.length} succeeded${failed > 0 ? `, ${failed} failed` : ""}.`,
   };
 }
 
@@ -984,18 +1392,21 @@ export async function runUserDriveSyncAndCommands(
   try {
     const accessToken = await ensureFreshDriveToken(conn, origin);
 
-    // 1. Read commands.json
+    // 1. Read commands.json (preserving all existing entries and templates)
     const rawCommandsText = conn.commandsFileId
       ? await readDriveTextFile(accessToken, conn.commandsFileId)
       : null;
 
-    let commandsFile: DriveCommandsFile = buildInitialCommandsFile();
+    const defaultCommandsFile = buildInitialCommandsFile();
+    let commandsFile: DriveCommandsFile = defaultCommandsFile;
     if (rawCommandsText) {
       try {
         const parsed = JSON.parse(rawCommandsText) as Partial<DriveCommandsFile>;
         commandsFile = {
           lastUpdated: parsed.lastUpdated || new Date().toISOString(),
-          commandTemplate: parsed.commandTemplate || buildInitialCommandsFile().commandTemplate,
+          commandTemplate: parsed.commandTemplate || defaultCommandsFile.commandTemplate,
+          searchCommandTemplate:
+            parsed.searchCommandTemplate || defaultCommandsFile.searchCommandTemplate,
           commands: Array.isArray(parsed.commands) ? parsed.commands : [],
         };
       } catch {
@@ -1025,21 +1436,48 @@ export async function runUserDriveSyncAndCommands(
       };
     }
 
-    // 2. Execute each pending command once (idempotent by command.id)
+    // Read previous state.json once so cached external YouTube/Facebook videos are preserved if an external API temporarily fails
+    let previousState: DriveStateFile | null = null;
+    if (conn.stateFileId) {
+      const rawStateText = await readDriveTextFile(accessToken, conn.stateFileId);
+      if (rawStateText) {
+        try {
+          previousState = JSON.parse(rawStateText) as DriveStateFile;
+        } catch {
+          previousState = null;
+        }
+      }
+    }
+
+    // Build a pre-execution snapshot only if any pending command needs search_video
+    let searchSnapshot: DriveStateFile | null = null;
+    if (pendingCommands.some((c) => c.action === "search_video")) {
+      searchSnapshot = await buildCompactDriveState(userId, previousState);
+    }
+
+    // 2. Execute each pending command once (idempotent by command.id; surgical mutation only)
     const newLogs: DriveLogEntry[] = [];
     let succeededCount = 0;
     let failedCount = 0;
 
     for (const cmd of pendingCommands) {
-      const execResult = await executeSingleSafeCommand(userId, cmd);
+      const execResult = await executeDriveCommandForUser(userId, cmd, searchSnapshot);
       const executedAt = new Date().toISOString();
       cmd.status = execResult.ok ? "done" : "failed";
       cmd.executedAt = executedAt;
+      cmd.result = execResult.result ?? null;
       cmd.error = execResult.ok ? null : execResult.note;
       processedSet.add(cmd.id);
 
       if (execResult.ok) succeededCount += 1;
       else failedCount += 1;
+
+      const loggedVideoId =
+        cmd.action === "search_video"
+          ? `query:${cmd.query || ""}`
+          : Array.isArray(cmd.videoIds) && cmd.videoIds.length > 0
+            ? cmd.videoIds.join(",")
+            : cmd.videoId || "";
 
       newLogs.push({
         id: `log_${Date.now().toString(36)}_${crypto.randomBytes(2).toString("hex")}`,
@@ -1048,14 +1486,14 @@ export async function runUserDriveSyncAndCommands(
         action: cmd.action,
         channel: cmd.channel || "",
         platform: cmd.platform || "vidbrix",
-        videoId: cmd.videoId || "",
-        title: cmd.title || "",
+        videoId: loggedVideoId,
+        title: cmd.title || cmd.query || "",
         status: execResult.ok ? "success" : "failed",
         note: execResult.note,
       });
     }
 
-    // 3. Write updated commands.json ONLY if commands were executed
+    // 3. Write updated commands.json ONLY if commands were executed (preserving all existing commands)
     if (pendingCommands.length > 0 && conn.automationFolderId) {
       commandsFile.lastUpdated = new Date().toISOString();
       conn.commandsFileId = await createOrUpdateDriveTextFile(accessToken, {
@@ -1067,11 +1505,11 @@ export async function runUserDriveSyncAndCommands(
       });
     }
 
-    // 4. Sync dynamic channel folders
+    // 4. Sync dynamic channel folders (never touches files inside pending/ or completed/)
     const syncedChannels = await syncUserChannelFolders(accessToken, conn, userId);
 
-    // 5. Refresh compact state.json
-    const stateData = await buildCompactDriveState(userId);
+    // 5. Refresh full multi-platform state.json (preserving cached external records on transient API failures)
+    const stateData = await buildCompactDriveState(userId, previousState);
     conn.stateFileId = await createOrUpdateDriveTextFile(accessToken, {
       fileId: conn.stateFileId || undefined,
       name: "state.json",
@@ -1111,7 +1549,7 @@ export async function runUserDriveSyncAndCommands(
           videoId: "",
           title: "",
           status: "success",
-          note: `Manual sync complete: ${syncedChannels.length} channel folder(s) verified, ${stateData.summary.mediaTotal} videos indexed.`,
+          note: `Manual sync complete: ${syncedChannels.length} channel folder(s) verified, ${stateData.summary.mediaTotal} total videos indexed (Vidbrix: ${stateData.summary.vidbrixPublished}, YouTube: ${stateData.summary.youtubePublished}, Facebook: ${stateData.summary.facebookPublished}).`,
         });
       }
 
@@ -1176,8 +1614,21 @@ export async function syncUserDriveChannelsIfConnected(userId: string): Promise<
     );
     if (!conn || !conn.channelsFolderId) return;
     const accessToken = await ensureFreshDriveToken(conn);
+
+    let previousState: DriveStateFile | null = null;
+    if (conn.stateFileId) {
+      const rawStateText = await readDriveTextFile(accessToken, conn.stateFileId);
+      if (rawStateText) {
+        try {
+          previousState = JSON.parse(rawStateText) as DriveStateFile;
+        } catch {
+          previousState = null;
+        }
+      }
+    }
+
     await syncUserChannelFolders(accessToken, conn, userId);
-    const stateData = await buildCompactDriveState(userId);
+    const stateData = await buildCompactDriveState(userId, previousState);
     if (conn.automationFolderId) {
       conn.stateFileId = await createOrUpdateDriveTextFile(accessToken, {
         fileId: conn.stateFileId || undefined,
