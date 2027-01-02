@@ -13,6 +13,7 @@ import {
   COMMANDS_TAB_NAME,
   DEFAULT_TEMPLATES_JSON,
   GEMINI_PROMPT_TXT,
+  PUBLIC_VIDEO_TEMPLATE_JSON,
   type DriveCommandAction,
   type DriveCommandItem,
   type DriveCommandsFile,
@@ -22,6 +23,7 @@ import {
   type DriveStateFile,
   type DriveStateVideo,
   type DriveVideoStatus,
+  type PublicVideoJsonPayload,
 } from "@/lib/google-drive-templates";
 import { hasMeaningfulArticleContent, sanitizeArticleHtml } from "@/lib/html-sanitizer";
 import { slugify } from "@/lib/public-platform";
@@ -53,12 +55,18 @@ const SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
 const SPREADSHEET_MIME_TYPE = "application/vnd.google-apps.spreadsheet";
 
 const DRIVE_OAUTH_SCOPES = [
-  "https://www.googleapis.com/auth/drive.file",
+  "https://www.googleapis.com/auth/drive",
   "https://www.googleapis.com/auth/userinfo.email",
 ];
 
+export function hasFullDriveAccessScope(scope: string | undefined | null): boolean {
+  if (!scope) return false;
+  return /(^|\s)https:\/\/www\.googleapis\.com\/auth\/drive(\s|$)/.test(scope);
+}
+
 const SAFE_COMMAND_ACTIONS = new Set<DriveCommandAction>([
   "publish",
+  "publish_public_video",
   "unpublish",
   "private",
   "update_title",
@@ -853,8 +861,18 @@ export async function initializeUserDriveWorkspace(
     "channels",
     conn.rootFolderId,
   );
+  conn.publicVideosFolderId = await findOrCreateDriveFolder(
+    accessToken,
+    "public_videos",
+    conn.rootFolderId,
+  );
+  conn.publicVideosPublishedFolderId = await findOrCreateDriveFolder(
+    accessToken,
+    "published",
+    conn.publicVideosFolderId,
+  );
 
-  // 2. Write centralized AI instruction files inside AgentApp/ai/
+  // 2. Write centralized AI instruction & template files inside AgentApp/ai/
   conn.geminiPromptFileId = await createOrUpdateDriveTextFile(accessToken, {
     fileId: conn.geminiPromptFileId || undefined,
     name: "gemini_prompt.txt",
@@ -876,6 +894,14 @@ export async function initializeUserDriveWorkspace(
     name: "default_templates.json",
     parentId: conn.aiFolderId,
     content: JSON.stringify(DEFAULT_TEMPLATES_JSON, null, 2),
+    mimeType: "application/json",
+  });
+
+  conn.publicVideoTemplateFileId = await createOrUpdateDriveTextFile(accessToken, {
+    fileId: conn.publicVideoTemplateFileId || undefined,
+    name: "public_video_template.json",
+    parentId: conn.aiFolderId,
+    content: JSON.stringify(PUBLIC_VIDEO_TEMPLATE_JSON, null, 2),
     mimeType: "application/json",
   });
 
@@ -984,6 +1010,30 @@ export async function updateUserDriveAiTemplates(
     mimeType: "application/json",
   });
 
+  conn.publicVideoTemplateFileId = await createOrUpdateDriveTextFile(accessToken, {
+    fileId: conn.publicVideoTemplateFileId || undefined,
+    name: "public_video_template.json",
+    parentId: conn.aiFolderId,
+    content: JSON.stringify(PUBLIC_VIDEO_TEMPLATE_JSON, null, 2),
+    mimeType: "application/json",
+  });
+
+  // Ensure AgentApp/public_videos/ & published/ exist without touching existing files
+  if (!conn.publicVideosFolderId) {
+    conn.publicVideosFolderId = await findOrCreateDriveFolder(
+      accessToken,
+      "public_videos",
+      conn.rootFolderId,
+    );
+  }
+  if (!conn.publicVideosPublishedFolderId && conn.publicVideosFolderId) {
+    conn.publicVideosPublishedFolderId = await findOrCreateDriveFolder(
+      accessToken,
+      "published",
+      conn.publicVideosFolderId,
+    );
+  }
+
   // Also ensure AgentApp_Commands sheet exists inside automation/ without touching existing rows
   if (!conn.automationFolderId) {
     conn.automationFolderId = await findOrCreateDriveFolder(
@@ -1006,6 +1056,7 @@ export async function updateUserDriveAiTemplates(
       "AgentApp/ai/gemini_prompt.txt",
       "AgentApp/ai/antigravity_prompt.txt",
       "AgentApp/ai/default_templates.json",
+      "AgentApp/ai/public_video_template.json",
     ],
   };
 }
@@ -1360,8 +1411,15 @@ export function parseSheetRowToCommand(
       return { ok: false, error: "Invalid JSON in payload column for update_metadata." };
     }
   } else if (row.payload) {
-    // Optional JSON payload for publish / push / unpublish / private
-    if (row.payload.startsWith("{")) {
+    // Detect `public_videos/<videoId>.json` or `<videoId>.json` file reference
+    const lowerPayload = row.payload.toLowerCase();
+    if (
+      lowerPayload.startsWith("public_videos/") ||
+      lowerPayload.endsWith(".json")
+    ) {
+      cmd.payloadPath = row.payload;
+    } else if (row.payload.startsWith("{")) {
+      // Optional inline JSON payload for publish / push / unpublish / private
       try {
         const parsed = JSON.parse(row.payload) as {
           title?: string;
@@ -1378,6 +1436,247 @@ export function parseSheetRowToCommand(
   }
 
   return { ok: true, cmd };
+}
+
+// ---------------------------------------------------------------------------
+// Dedicated `AgentApp/public_videos/<videoId>.json` SEO Publisher & Archiver
+// ---------------------------------------------------------------------------
+
+async function moveDriveFileToFolder(
+  accessToken: string,
+  fileId: string,
+  fromParentId: string,
+  toParentId: string,
+): Promise<boolean> {
+  if (!fileId || !fromParentId || !toParentId || fromParentId === toParentId) return false;
+  const params = new URLSearchParams({
+    addParents: toParentId,
+    removeParents: fromParentId,
+    fields: "id,parents",
+  });
+  const res = await fetch(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?${params.toString()}`,
+    {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+    },
+  );
+  return res.ok;
+}
+
+async function readDriveFileOrGoogleDocText(
+  accessToken: string,
+  fileId: string,
+): Promise<string | null> {
+  const meta = await fetchDriveFileMeta(accessToken, fileId);
+  if (!meta || meta.trashed) return null;
+  if (meta.mimeType === "application/vnd.google-apps.document") {
+    const res = await fetch(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/export?mimeType=text%2Fplain`,
+      { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" },
+    );
+    return res.ok ? await res.text() : null;
+  }
+  return readDriveTextFile(accessToken, fileId);
+}
+
+/**
+ * Validates and publishes a Vidbrix public video page using a structured JSON SEO package
+ * from `AgentApp/public_videos/<videoId>.json`. Strictly scoped to `userId`.
+ */
+export async function publishPublicVideoFromJsonPayload(
+  userId: string,
+  rawPayload: Partial<PublicVideoJsonPayload>,
+  fallbackVideoId?: string,
+  fallbackChannel?: string,
+): Promise<
+  | { ok: true; id: string; slug: string; title: string; liveUrl: string; note: string }
+  | { ok: false; error: string }
+> {
+  const videoId = String(rawPayload.videoId || fallbackVideoId || "").trim();
+  const title = String(rawPayload.title || "").trim();
+  const metaTitle = String(rawPayload.metaTitle || "").trim();
+  const metaDescription = String(rawPayload.metaDescription || "").trim();
+  const rawSlug = String(rawPayload.slug || "").trim();
+  const language = String(rawPayload.language || "en").trim() || "en";
+  const category = String(rawPayload.category || "").trim();
+  const thumbnailAlt = String(rawPayload.thumbnailAlt || "").trim();
+  const rawArticleHtml = String(rawPayload.articleHtml || "").trim();
+  const channelHint = String(rawPayload.channel || fallbackChannel || "").trim();
+
+  // 1. Validate required fields
+  const missing: string[] = [];
+  if (!videoId) missing.push("videoId");
+  if (!title) missing.push("title");
+  if (!rawSlug) missing.push("slug");
+  if (!metaDescription) missing.push("metaDescription");
+  if (!rawArticleHtml) missing.push("articleHtml");
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      error: `Missing required field(s) in public_videos JSON: ${missing.join(", ")}.`,
+    };
+  }
+
+  const sanitizedArticle = sanitizeArticleHtml(rawArticleHtml);
+  if (!hasMeaningfulArticleContent(sanitizedArticle)) {
+    return {
+      ok: false,
+      error: "articleHtml does not contain meaningful readable content after sanitization.",
+    };
+  }
+
+  const normalizedSlug = slugify(rawSlug);
+  if (!normalizedSlug) {
+    return { ok: false, error: `Invalid slug "${rawSlug}".` };
+  }
+
+  const cleanTags = Array.isArray(rawPayload.tags)
+    ? rawPayload.tags.map((t) => String(t || "").trim()).filter(Boolean).slice(0, 30)
+    : [];
+
+  const cleanFaq = Array.isArray(rawPayload.faq)
+    ? rawPayload.faq
+        .map((f) => ({
+          question: String(f?.question || "").trim(),
+          answer: String(f?.answer || "").trim(),
+        }))
+        .filter((f) => f.question && f.answer)
+        .slice(0, 20)
+    : [];
+
+  // 2. Check for slug collision with another user's video
+  const existingBySlug = await PublicVideo.findOne({ slug: normalizedSlug });
+  if (existingBySlug && existingBySlug.userId.toString() !== userId) {
+    return {
+      ok: false,
+      error: `Slug "${normalizedSlug}" is already in use by another video. Choose a unique slug.`,
+    };
+  }
+
+  // 3. Match video in user's own DB (PublicVideo OR Media Library VideoAsset, including YouTube IDs like yR2Q7EQzT2g)
+  const dbUser = await User.findById(userId).select("role").lean();
+  const isAdmin = dbUser?.role === "admin";
+  const assetOwnerFilter = isAdmin
+    ? { $or: [{ userId }, { userId: null }, { userId: { $exists: false } }] }
+    : { userId };
+
+  const isMongoId = /^[a-f\d]{24}$/i.test(videoId);
+
+  let targetPublicVideo =
+    existingBySlug ||
+    (isMongoId ? await PublicVideo.findOne({ _id: videoId, userId }) : null) ||
+    (await PublicVideo.findOne({ userId, sourceVideoId: videoId }));
+
+  const escapedId = videoId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const matchedAsset = await VideoAsset.findOne({
+    $and: [
+      assetOwnerFilter,
+      {
+        $or: [
+          ...(isMongoId ? [{ _id: videoId }] : []),
+          { "platformStatus.youtube.externalId": videoId },
+          { "platformStatus.youtube.url": { $regex: escapedId, $options: "i" } },
+          { "platformStatus.facebook.externalId": videoId },
+          { slug: videoId.toLowerCase() },
+        ],
+      },
+    ],
+  }).lean();
+
+  if (!targetPublicVideo && !matchedAsset) {
+    return {
+      ok: false,
+      error: `No matching video found in your Media Library or Vidbrix database for videoId "${videoId}". Ensure the video exists in your Media Library (or is linked to YouTube ID "${videoId}").`,
+    };
+  }
+
+  // 4. Resolve owned CreatorProfile for this user
+  const userProfiles = await CreatorProfile.find({ userId }).sort({ createdAt: 1 }).lean();
+  if (userProfiles.length === 0) {
+    return {
+      ok: false,
+      error: "No Vidbrix Creator Channel found for your account. Create a channel in Dashboard -> Public Video first.",
+    };
+  }
+
+  const lowerChannel = channelHint.toLowerCase();
+  const chosenProfile =
+    (lowerChannel &&
+      userProfiles.find(
+        (p) =>
+          (p.displayName || "").toLowerCase() === lowerChannel ||
+          (p.handle || "").toLowerCase() === lowerChannel ||
+          (p.displayName || "").toLowerCase().includes(lowerChannel),
+      )) ||
+    userProfiles[0];
+
+  // 5. Create or update the PublicVideo record cleanly
+  if (targetPublicVideo) {
+    targetPublicVideo.title = title;
+    targetPublicVideo.metaTitle = metaTitle || title;
+    targetPublicVideo.metaDescription = metaDescription;
+    targetPublicVideo.slug = normalizedSlug;
+    targetPublicVideo.language = language;
+    targetPublicVideo.category = category;
+    targetPublicVideo.tags = cleanTags;
+    targetPublicVideo.thumbnailAlt = thumbnailAlt || title;
+    targetPublicVideo.faq = cleanFaq;
+    targetPublicVideo.sourceVideoId = videoId;
+    targetPublicVideo.articleContent = sanitizedArticle;
+    targetPublicVideo.profileId = chosenProfile._id;
+    if (!targetPublicVideo.videoUrl && matchedAsset?.cloudinaryUrl) {
+      targetPublicVideo.videoUrl = matchedAsset.cloudinaryUrl;
+      targetPublicVideo.r2VideoKey = matchedAsset.cloudinaryPublicId || "";
+    }
+    if (!targetPublicVideo.thumbnailUrl && matchedAsset?.thumbnailUrl) {
+      targetPublicVideo.thumbnailUrl = matchedAsset.thumbnailUrl;
+    }
+    targetPublicVideo.status = "published";
+    targetPublicVideo.isPublic = true;
+    await targetPublicVideo.save();
+  } else {
+    const isShort = matchedAsset!.aspectRatio === "9:16";
+    targetPublicVideo = await PublicVideo.create({
+      userId,
+      profileId: chosenProfile._id,
+      slug: normalizedSlug,
+      title,
+      metaTitle: metaTitle || title,
+      metaDescription,
+      language,
+      category,
+      tags: cleanTags,
+      thumbnailAlt: thumbnailAlt || title,
+      faq: cleanFaq,
+      sourceVideoId: videoId,
+      articleContent: sanitizedArticle,
+      videoType: isShort ? "short" : "video",
+      aspectRatio: isShort ? "9:16" : "16:9",
+      r2VideoKey: matchedAsset!.cloudinaryPublicId || "",
+      videoUrl: matchedAsset!.cloudinaryUrl || "",
+      thumbnailUrl: matchedAsset!.thumbnailUrl || "",
+      durationSec: Number(matchedAsset!.durationSec || 0),
+      status: "published",
+      isPublic: true,
+      sitemapStatus: "pending_approval",
+      inSitemap: false,
+      sitemapRequestedAt: new Date(),
+    });
+  }
+
+  const watchPath = targetPublicVideo.videoType === "short" ? "shorts" : "watch";
+  const liveUrl = `${SITE_CONFIG.siteUrl}/${watchPath}/${targetPublicVideo.slug}`;
+
+  return {
+    ok: true,
+    id: targetPublicVideo._id.toString(),
+    slug: targetPublicVideo.slug,
+    title: targetPublicVideo.title,
+    liveUrl,
+    note: `Published Vidbrix SEO video "${targetPublicVideo.title}" -> ${liveUrl}`,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1982,7 +2281,22 @@ export async function runUserDriveSyncAndCommands(
     const accessToken = await ensureFreshDriveToken(conn, origin);
     const processedSet = new Set(conn.lastProcessedCommandIds || []);
 
-    // 1A. Ensure & read live Google Sheet command queue (`AgentApp/automation/AgentApp_Commands`)
+    // 1A. Ensure `public_videos/` folder + live Google Sheet command queue (`AgentApp/automation/AgentApp_Commands`)
+    if (conn.rootFolderId && !conn.publicVideosFolderId) {
+      conn.publicVideosFolderId = await findOrCreateDriveFolder(
+        accessToken,
+        "public_videos",
+        conn.rootFolderId,
+      );
+    }
+    if (conn.publicVideosFolderId && !conn.publicVideosPublishedFolderId) {
+      conn.publicVideosPublishedFolderId = await findOrCreateDriveFolder(
+        accessToken,
+        "published",
+        conn.publicVideosFolderId,
+      );
+    }
+
     let sheetId = "";
     let pendingSheetRows: SheetCommandRow[] = [];
     let sheetErrorNote: string | null = null;
@@ -2114,7 +2428,104 @@ export async function runUserDriveSyncAndCommands(
         continue;
       }
 
-      const execResult = await executeDriveCommandForUser(userId, parsed.cmd, searchSnapshot);
+      let execResult: { ok: boolean; note: string; result: unknown } = {
+        ok: false,
+        note: "",
+        result: null,
+      };
+
+      // Check if this command references `AgentApp/public_videos/<videoId>.json` (explicit payloadPath OR auto-discovery for vidbrix publish)
+      const wantsPublicVideoJson =
+        parsed.cmd.action === "publish_public_video" ||
+        Boolean(parsed.cmd.payloadPath) ||
+        ((parsed.cmd.action === "publish" || parsed.cmd.action === "push") &&
+          parsed.cmd.platform === "vidbrix" &&
+          Boolean(parsed.cmd.videoId));
+
+      let handledByPublicVideoJson = false;
+      if (wantsPublicVideoJson && conn.publicVideosFolderId) {
+        const rawPath = (parsed.cmd.payloadPath || "").trim();
+        const fileName = rawPath
+          ? rawPath.replace(/^\/?AgentApp\//i, "").replace(/^public_videos\//i, "")
+          : parsed.cmd.videoId
+            ? `${parsed.cmd.videoId}.json`
+            : "";
+
+        if (fileName) {
+          const jsonFileId = await findDriveFileInFolder(
+            accessToken,
+            fileName,
+            conn.publicVideosFolderId,
+          );
+
+          if (jsonFileId) {
+            handledByPublicVideoJson = true;
+            const rawJsonText = await readDriveFileOrGoogleDocText(accessToken, jsonFileId);
+            if (!rawJsonText) {
+              execResult = {
+                ok: false,
+                result: null,
+                note: `Could not read "public_videos/${fileName}" from Google Drive.`,
+              };
+            } else {
+              try {
+                const jsonPayload = JSON.parse(rawJsonText) as Partial<PublicVideoJsonPayload>;
+                const pubRes = await publishPublicVideoFromJsonPayload(
+                  userId,
+                  jsonPayload,
+                  parsed.cmd.videoId || "",
+                  parsed.cmd.channel || "",
+                );
+                if (pubRes.ok) {
+                  // Archive processed JSON file into `AgentApp/public_videos/published/`
+                  if (conn.publicVideosPublishedFolderId) {
+                    await moveDriveFileToFolder(
+                      accessToken,
+                      jsonFileId,
+                      conn.publicVideosFolderId,
+                      conn.publicVideosPublishedFolderId,
+                    ).catch(() => false);
+                  }
+                  execResult = {
+                    ok: true,
+                    result: pubRes.liveUrl,
+                    note: pubRes.note,
+                  };
+                } else {
+                  // Keep JSON file in `public_videos/` on failure
+                  execResult = {
+                    ok: false,
+                    result: null,
+                    note: pubRes.error,
+                  };
+                }
+              } catch {
+                execResult = {
+                  ok: false,
+                  result: null,
+                  note: `Invalid JSON syntax inside "public_videos/${fileName}".`,
+                };
+              }
+            }
+          } else if (parsed.cmd.action === "publish_public_video" || Boolean(parsed.cmd.payloadPath)) {
+            handledByPublicVideoJson = true;
+            execResult = {
+              ok: false,
+              result: null,
+              note: `File "public_videos/${fileName}" was not found inside AgentApp/public_videos/.${
+                !hasFullDriveAccessScope(conn.scope)
+                  ? " Note: Reconnect Google Drive with full Drive scope so files created outside Vidbrix are visible."
+                  : ""
+              }`,
+            };
+          }
+        }
+      }
+
+      if (!handledByPublicVideoJson) {
+        execResult = await executeDriveCommandForUser(userId, parsed.cmd, searchSnapshot);
+      }
+
       processedSet.add(rowKey);
 
       if (execResult.ok) succeededCount += 1;
@@ -2347,7 +2758,13 @@ export async function syncUserDriveChannelsIfConnected(userId: string): Promise<
 const FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
 const MAX_PREVIEW_BYTES = 2 * 1024 * 1024; // 2 MB text preview cap
 
-const PROTECTED_ROOT_FOLDER_NAMES = new Set(["ai", "automation", "channels", "reports"]);
+const PROTECTED_ROOT_FOLDER_NAMES = new Set([
+  "ai",
+  "automation",
+  "channels",
+  "public_videos",
+  "reports",
+]);
 const PROTECTED_CORE_FILE_NAMES = new Set([
   "state.json",
   "commands.json",
@@ -2357,6 +2774,7 @@ const PROTECTED_CORE_FILE_NAMES = new Set([
   "gemini_prompt.txt",
   "antigravity_prompt.txt",
   "default_templates.json",
+  "public_video_template.json",
 ]);
 
 export interface DriveExplorerItem {
@@ -2464,6 +2882,8 @@ export function evaluateDriveItemProtection(
     | "aiFolderId"
     | "automationFolderId"
     | "channelsFolderId"
+    | "publicVideosFolderId"
+    | "publicVideosPublishedFolderId"
     | "stateFileId"
     | "commandsFileId"
     | "commandsSheetId"
@@ -2471,6 +2891,7 @@ export function evaluateDriveItemProtection(
     | "geminiPromptFileId"
     | "antigravityPromptFileId"
     | "defaultTemplatesFileId"
+    | "publicVideoTemplateFileId"
   >,
   item: { id: string; name: string; mimeType: string },
   parentId: string,
@@ -2480,9 +2901,14 @@ export function evaluateDriveItemProtection(
 
   // 1. Exact ID match against tracked system folders
   const protectedFolderIds = new Set(
-    [conn.rootFolderId, conn.aiFolderId, conn.automationFolderId, conn.channelsFolderId].filter(
-      Boolean,
-    ),
+    [
+      conn.rootFolderId,
+      conn.aiFolderId,
+      conn.automationFolderId,
+      conn.channelsFolderId,
+      conn.publicVideosFolderId,
+      conn.publicVideosPublishedFolderId,
+    ].filter(Boolean),
   );
   if (protectedFolderIds.has(item.id)) {
     return { protected: true, protectedReason: "Core system folder" };
@@ -2498,6 +2924,7 @@ export function evaluateDriveItemProtection(
       conn.geminiPromptFileId,
       conn.antigravityPromptFileId,
       conn.defaultTemplatesFileId,
+      conn.publicVideoTemplateFileId,
     ].filter(Boolean),
   );
   if (protectedFileIds.has(item.id)) {
@@ -2531,6 +2958,7 @@ export async function listUserDriveFolder(
   rootFolderId: string;
   breadcrumbs: DriveBreadcrumb[];
   items: DriveExplorerItem[];
+  hasFullDriveScope: boolean;
 }> {
   if (!isDatabaseConfigured()) {
     throw new DriveExplorerError("Database is not configured.", 500);
@@ -2608,6 +3036,7 @@ export async function listUserDriveFolder(
     rootFolderId: conn.rootFolderId,
     breadcrumbs,
     items,
+    hasFullDriveScope: hasFullDriveAccessScope(conn.scope),
   };
 }
 
@@ -2674,6 +3103,27 @@ export async function readUserDriveFileContent(
   const parsedSize =
     typeof meta.size === "string" && /^\d+$/.test(meta.size) ? Number(meta.size) : null;
   const webViewLink = meta.webViewLink || buildFallbackDriveLink(meta.id, false);
+
+  // Support Google Docs saved by Gemini by exporting as plain text
+  if (meta.mimeType === "application/vnd.google-apps.document") {
+    const exportRes = await fetch(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(meta.id)}/export?mimeType=text%2Fplain`,
+      { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" },
+    );
+    const exportedText = exportRes.ok ? await exportRes.text() : "";
+    return {
+      id: meta.id,
+      name: meta.name,
+      mimeType: meta.mimeType,
+      size: parsedSize,
+      modifiedTime: meta.modifiedTime || null,
+      webViewLink,
+      protected: protection.protected,
+      protectedReason: protection.protectedReason,
+      isBinary: false,
+      content: exportedText,
+    };
+  }
 
   if (!isPreviewableTextFile(meta.name, meta.mimeType) || (parsedSize && parsedSize > MAX_PREVIEW_BYTES)) {
     return {

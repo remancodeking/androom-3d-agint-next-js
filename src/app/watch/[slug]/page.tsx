@@ -1,12 +1,51 @@
+import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
 import { WatchArticleClient } from "@/components/public/WatchArticleClient";
+import { SITE_CONFIG } from "@/config/siteConfig";
 import { ACCESS_COOKIE_NAME, verifyAccessToken } from "@/lib/auth";
 import { connectDB, isDatabaseConfigured } from "@/lib/db";
 import { resolveLiveNavbarUser, serializePublicVideo } from "@/lib/public-platform";
 import { CreatorProfile, PublicPlaylist, PublicVideo } from "@/models";
 
 export const dynamic = "force-dynamic";
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}): Promise<Metadata> {
+  if (!isDatabaseConfigured()) return {};
+  const { slug } = await params;
+  const cleanSlug = decodeURIComponent(slug || "").trim().toLowerCase();
+  if (!cleanSlug) return {};
+
+  await connectDB();
+  const video = await PublicVideo.findOne({ slug: cleanSlug, status: { $ne: "draft" } })
+    .select("title metaTitle metaDescription tags thumbnailUrl thumbnailAlt slug")
+    .lean();
+  if (!video) return {};
+
+  const title = video.metaTitle?.trim() || `${video.title} | ${SITE_CONFIG.name}`;
+  const description = video.metaDescription?.trim() || video.title;
+  const canonical = `${SITE_CONFIG.siteUrl}/watch/${video.slug}`;
+
+  return {
+    title,
+    description,
+    keywords: Array.isArray(video.tags) && video.tags.length > 0 ? video.tags : undefined,
+    alternates: { canonical },
+    openGraph: {
+      title,
+      description,
+      url: canonical,
+      type: "article",
+      images: video.thumbnailUrl
+        ? [{ url: video.thumbnailUrl, alt: video.thumbnailAlt || video.title }]
+        : undefined,
+    },
+  };
+}
 
 export default async function WatchPage({
   params,

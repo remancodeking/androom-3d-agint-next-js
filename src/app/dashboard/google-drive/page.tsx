@@ -53,6 +53,7 @@ interface DriveStatusResponse {
     aiFolderUrl: string;
     automationFolderUrl: string;
     channelsFolderUrl: string;
+    publicVideosFolderUrl?: string;
     commandsSheetId: string;
     commandsSheetUrl: string;
     lastSyncedAt: string | null;
@@ -193,7 +194,7 @@ function GoogleDriveDashboardInner() {
               </Badge>
             </div>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Least-privilege <code className="rounded bg-zinc-100 px-1 py-0.5 dark:bg-zinc-800">drive.file</code> sync for Gemini research, Antigravity PC rendering, and webhook command execution.
+              Google Drive &amp; Sheets automation for Gemini research, Antigravity PC rendering, and live command execution inside <code className="rounded bg-zinc-100 px-1 py-0.5 dark:bg-zinc-800">AgentApp/</code>.
             </p>
           </div>
         </div>
@@ -391,6 +392,17 @@ function GoogleDriveDashboardInner() {
                     >
                       <FolderOpen className="h-3 w-3" />
                       <span>channels/</span>
+                    </a>
+                  ) : null}
+                  {conn.publicVideosFolderUrl ? (
+                    <a
+                      href={conn.publicVideosFolderUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded border border-zinc-200 px-2 py-0.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                    >
+                      <FolderOpen className="h-3 w-3" />
+                      <span>public_videos/</span>
                     </a>
                   ) : null}
                   {conn.commandsSheetUrl ? (

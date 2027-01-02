@@ -57,6 +57,7 @@ interface FolderResponse {
   rootFolderId: string;
   breadcrumbs: DriveBreadcrumb[];
   items: DriveExplorerItem[];
+  hasFullDriveScope?: boolean;
   error?: string;
 }
 
@@ -106,6 +107,7 @@ export function DriveFolderExplorer({
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [breadcrumbs, setBreadcrumbs] = useState<DriveBreadcrumb[]>([]);
   const [items, setItems] = useState<DriveExplorerItem[]>([]);
+  const [hasFullDriveScope, setHasFullDriveScope] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -137,6 +139,9 @@ export function DriveFolderExplorer({
       setCurrentFolderId(json.currentFolder.id);
       setBreadcrumbs(json.breadcrumbs || []);
       setItems(json.items || []);
+      if (typeof json.hasFullDriveScope === "boolean") {
+        setHasFullDriveScope(json.hasFullDriveScope);
+      }
       setSearchQuery("");
     } catch {
       setError("Network error while loading Google Drive folder.");
@@ -335,6 +340,24 @@ export function DriveFolderExplorer({
         </CardHeader>
 
         <CardContent className="p-0">
+          {!hasFullDriveScope ? (
+            <div className="m-4 flex flex-col gap-2.5 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>
+                  Your current Google Drive permission (<code className="font-mono">drive.file</code>) hides{" "}
+                  <code>.txt</code> files uploaded manually or created by Gemini. Reconnect once to
+                  view all files inside <code>AgentApp/</code>.
+                </span>
+              </div>
+              <a href="/api/auth/google-drive/connect" className="shrink-0">
+                <Button size="sm" variant="secondary" className="h-7 text-xs">
+                  Grant Full Access
+                </Button>
+              </a>
+            </div>
+          ) : null}
+
           {error ? (
             <div className="m-4 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
               <AlertCircle className="h-4 w-4 shrink-0" />

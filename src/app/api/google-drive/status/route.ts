@@ -76,6 +76,9 @@ export async function GET(request: NextRequest) {
       channelsFolderUrl: conn.channelsFolderId
         ? `https://drive.google.com/drive/folders/${conn.channelsFolderId}`
         : "",
+      publicVideosFolderUrl: conn.publicVideosFolderId
+        ? `https://drive.google.com/drive/folders/${conn.publicVideosFolderId}`
+        : "",
       commandsSheetId: conn.commandsSheetId || "",
       commandsSheetUrl: conn.commandsSheetId
         ? `https://docs.google.com/spreadsheets/d/${conn.commandsSheetId}/edit`

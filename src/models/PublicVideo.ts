@@ -5,11 +5,24 @@ export type PublicVideoType = "video" | "short";
 export type PublicAspectRatio = "16:9" | "9:16" | "1:1";
 export type SitemapStatus = "pending_approval" | "approved" | "rejected";
 
+export interface IPublicVideoFaq {
+  question: string;
+  answer: string;
+}
+
 export interface IPublicVideo extends Document {
   userId: Types.ObjectId;
   profileId: Types.ObjectId;
   slug: string;
   title: string;
+  metaTitle: string;
+  metaDescription: string;
+  language: string;
+  category: string;
+  tags: string[];
+  thumbnailAlt: string;
+  faq: IPublicVideoFaq[];
+  sourceVideoId: string;
   articleContent: string;
   videoType: PublicVideoType;
   aspectRatio: PublicAspectRatio;
@@ -58,6 +71,23 @@ const PublicVideoSchema = new Schema<IPublicVideo>(
       index: true,
     },
     title: { type: String, required: true, trim: true },
+    metaTitle: { type: String, default: "", trim: true },
+    metaDescription: { type: String, default: "", trim: true },
+    language: { type: String, default: "en", trim: true },
+    category: { type: String, default: "", trim: true },
+    tags: { type: [String], default: [] },
+    thumbnailAlt: { type: String, default: "", trim: true },
+    faq: {
+      type: [
+        {
+          question: { type: String, default: "", trim: true },
+          answer: { type: String, default: "", trim: true },
+        },
+      ],
+      default: [],
+      _id: false,
+    },
+    sourceVideoId: { type: String, default: "", trim: true, index: true },
     articleContent: { type: String, default: "" },
     videoType: {
       type: String,

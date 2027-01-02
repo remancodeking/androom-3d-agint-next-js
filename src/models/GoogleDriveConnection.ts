@@ -25,6 +25,8 @@ export interface IGoogleDriveConnection extends Document {
   aiFolderId: string;
   automationFolderId: string;
   channelsFolderId: string;
+  publicVideosFolderId: string;
+  publicVideosPublishedFolderId: string;
 
   // Core file IDs
   stateFileId: string;
@@ -34,6 +36,7 @@ export interface IGoogleDriveConnection extends Document {
   geminiPromptFileId: string;
   antigravityPromptFileId: string;
   defaultTemplatesFileId: string;
+  publicVideoTemplateFileId: string;
 
   // Dynamic per-channel Drive folder mappings (strictly owned by this user)
   channelFolders: IDriveChannelFolderMapping[];
@@ -94,6 +97,8 @@ const GoogleDriveConnectionSchema = new Schema<IGoogleDriveConnection>(
     aiFolderId: { type: String, default: "" },
     automationFolderId: { type: String, default: "" },
     channelsFolderId: { type: String, default: "" },
+    publicVideosFolderId: { type: String, default: "" },
+    publicVideosPublishedFolderId: { type: String, default: "" },
 
     stateFileId: { type: String, default: "" },
     commandsFileId: { type: String, default: "" },
@@ -102,6 +107,7 @@ const GoogleDriveConnectionSchema = new Schema<IGoogleDriveConnection>(
     geminiPromptFileId: { type: String, default: "" },
     antigravityPromptFileId: { type: String, default: "" },
     defaultTemplatesFileId: { type: String, default: "" },
+    publicVideoTemplateFileId: { type: String, default: "" },
 
     channelFolders: { type: [DriveChannelFolderSchema], default: [] },
 
